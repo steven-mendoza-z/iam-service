@@ -1,0 +1,33 @@
+@startuml
+title IAM Service — contexto
+left to right direction
+actor "Usuario final" as User
+actor "Operador de plataforma" as PlatformAdmin
+actor "Administrador de tenant" as TenantAdmin
+rectangle "Aplicación consumidora" as App
+rectangle "IAM Service" as IAM {
+  component "REST API v1" as API
+  component "Autenticación / JWT" as Auth
+  component "Tenants / roles" as Access
+  component "Correo y auditoría" as Notify
+  database "PostgreSQL" as DB
+}
+cloud "Google (OIDC upstream)" as Google
+cloud "SMTP / Resend" as SMTP
+User --> App
+App --> API : Login y operaciones
+PlatformAdmin --> API : Service credential, scope plataforma
+TenantAdmin --> API : JWT, permiso limitado al tenant
+API --> Auth
+API --> Access
+Auth --> Google : Login Google
+Auth --> DB
+Access --> DB
+Notify --> DB
+Notify --> SMTP
+IAM --> App : JWT, JWKS
+note bottom of IAM
+IAM emite JWT propio; no publica OIDC discovery
+ni es authorization server para aplicaciones.
+end note
+@enduml

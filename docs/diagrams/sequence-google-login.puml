@@ -1,0 +1,39 @@
+@startuml
+title Login Google y handoff de sesión a plataforma
+actor User
+participant "Aplicación" as App
+participant "IAM API" as IAM
+participant Google
+database "PostgreSQL" as DB
+User -> App : Iniciar login Google
+App -> IAM : POST /auth/oauth/google/transactions + handoff PKCE S256 challenge
+IAM -> DB : Persistir transaction/state/nonce/provider verifier y callback permitido
+IAM --> App : authorization_url + transaction_id
+App -> User : Redirigir a Google
+User -> Google : Autenticación + consentimiento
+Google --> IAM : Callback con code/state
+IAM -> DB : Validar transaction no consumida
+IAM -> Google : Intercambiar code + provider PKCE verifier
+Google --> IAM : ID token; sub + email_verified
+IAM -> DB : Resolver (platform, google, sub)
+alt identidad ya existe por platform + provider + sub
+  IAM -> DB : Cargar cuenta de la misma plataforma
+else sub nuevo y Google email_verified=true y email no existe localmente
+  IAM -> DB : Crear PlatformUser verificada + ExternalIdentity
+else sub nuevo y correo Google/local verificados coinciden
+  IAM -> DB : Vincular identity; auditar y notificar
+else Google email no verificado
+  IAM --> User : Rechazar login; no crear cuenta ni sesión
+else existe cuenta local con ese email, pero no cumple autoenlace
+  IAM --> User : Exigir verificación/login local + vínculo explícito
+  note right of IAM
+  No crear cuenta duplicada para un email
+  ya único dentro de esta plataforma.
+  end note
+end
+IAM -> DB : Crear ticket de handoff de un solo uso (hash)
+IAM --> User : Redirect al callback allowlisted con ticket + state
+App -> IAM : POST /auth/sessions/exchanges (ticket, verifier, service credential)
+IAM -> DB : Consumir ticket una sola vez; crear sesión/refresh
+IAM --> App : JWT + refresh para la plataforma
+@enduml

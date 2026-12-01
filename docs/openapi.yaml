@@ -1,0 +1,1202 @@
+openapi: 3.1.2
+info:
+  title: IAM Service API
+  version: 1.0.0
+  description: >-
+    Contrato REST de IAM multi-plataforma. IAM emite JWT propios y consume Google OIDC
+    como cliente; no es un proveedor OIDC. Los consumidores browser requieren backend/BFF.
+servers:
+  - url: https://iam.example.com/api/v1
+    description: API versionada
+  - url: https://iam.example.com
+    description: Endpoints públicos de claves
+tags:
+  - name: Authentication
+  - name: Session
+  - name: Account lifecycle
+  - name: Platform administration
+  - name: Roles
+  - name: Email templates
+  - name: Credentials
+  - name: Keys
+paths:
+  /auth/registrations:
+    post:
+      tags: [Authentication]
+      operationId: registerAccount
+      summary: Crear una cuenta local pendiente de verificación
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform_slug, email, password]
+              properties:
+                platform_slug: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                display_name: { type: string, maxLength: 200 }
+      responses:
+        '202':
+          description: Solicitud aceptada; respuesta no revela si el correo existía
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Accepted' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/sessions/password:
+    post:
+      tags: [Authentication]
+      operationId: createPasswordSession
+      summary: Iniciar sesión con contraseña
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform_slug, email, password]
+              properties:
+                platform_slug: { type: string }
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                tenant_id: { type: [string, 'null'], format: uuid }
+      responses:
+        '200':
+          description: >-
+            Sesión creada para la plataforma solicitada. La respuesta entrega el refresh
+            a un backend BFF o cliente nativo; un BFF browser no lo reenvía al navegador.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/oauth/google/transactions:
+    post:
+      tags: [Authentication]
+      operationId: createGoogleLoginTransaction
+      summary: Iniciar login Google en IAM
+      description: IAM valida callback/redirect contra allowlist y gestiona state y nonce. El code_challenge recibido liga el ticket al cliente IAM; IAM crea un PKCE separado para el intercambio con Google.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [platform_slug, return_url, code_challenge, code_challenge_method]
+              properties:
+                platform_slug: { type: string }
+                return_url: { type: string, format: uri }
+                code_challenge: { type: string, minLength: 43, maxLength: 128 }
+                code_challenge_method: { type: string, const: S256 }
+      responses:
+        '201':
+          description: Transacción iniciada; redirigir al usuario a authorization_url
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transaction_id, authorization_url]
+                properties:
+                  transaction_id: { type: string, format: uuid }
+                  authorization_url: { type: string, format: uri }
+                  expires_in: { type: integer, const: 600 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/oauth/google/callback:
+    get:
+      tags: [Authentication]
+      operationId: googleLoginCallback
+      summary: Callback registrado de Google
+      description: >-
+        Endpoint de navegador invocado por Google. Valida state, nonce, issuer,
+        audiencia, firma, expiración y subject; aplica el aprovisionamiento acordado.
+        Solo redirige a return_url previamente permitida y entrega un ticket opaco
+        de un uso con TTL de 60 segundos.
+      security: []
+      parameters:
+        - { name: code, in: query, required: true, schema: { type: string } }
+        - { name: state, in: query, required: true, schema: { type: string } }
+      responses:
+        '302':
+          description: Redirección al callback registrado con ticket de handoff temporal
+          headers:
+            Location: { schema: { type: string, format: uri } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/sessions/exchanges:
+    post:
+      tags: [Session]
+      operationId: exchangeLoginTicket
+      summary: Canjear ticket de login desde el backend consumidor
+      description: Requiere service credential confidencial y code_verifier PKCE S256. No es un grant OAuth genérico.
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket, code_verifier]
+              properties:
+                ticket: { type: string, minLength: 32 }
+                code_verifier: { type: string, minLength: 43, maxLength: 128 }
+      responses:
+        '200':
+          description: Credenciales de sesión IAM para uso server-side
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /auth/sessions/refresh:
+    post:
+      tags: [Session]
+      operationId: refreshSession
+      summary: Rotar refresh token
+      description: El BFF o cliente nativo envía el refresh por JSON; el BFF conserva el secreto del lado servidor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string, writeOnly: true }
+      responses:
+        '200':
+          description: Access token nuevo y refresh rotado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/sessions/current:
+    delete:
+      tags: [Session]
+      operationId: revokeCurrentSession
+      summary: Cerrar sesión y revocar familia refresh
+      description: El refresh token en el body identifica y revoca la sesión. El BFF no lo expone al navegador.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string, writeOnly: true }
+      responses:
+        '204': { description: Sesión revocada }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/sessions/current/tenants:
+    get:
+      tags: [Session]
+      operationId: listCurrentUserTenants
+      summary: Listar memberships del usuario autenticado
+      security:
+        - iamAccessToken: []
+      responses:
+        '200':
+          description: Tenants de la plataforma del token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/TenantMembership' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/sessions/current/tenant-context:
+    put:
+      tags: [Session]
+      operationId: setCurrentTenantContext
+      summary: Cambiar contexto tenant y emitir credencial contextual
+      security:
+        - iamAccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenant_id, refresh_token]
+              properties:
+                tenant_id: { type: [string, 'null'], format: uuid }
+                refresh_token: { type: string, writeOnly: true }
+      responses:
+        '200':
+          description: Nuevo contexto validado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /auth/email-verification-requests:
+    post:
+      tags: [Account lifecycle]
+      operationId: requestEmailVerification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmailActionRequest' }
+      responses:
+        '202': { description: Respuesta genérica para evitar enumeración }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/email-verifications:
+    post:
+      tags: [Account lifecycle]
+      operationId: verifyEmail
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConsumeEmailToken' }
+      responses:
+        '204': { description: Email verificado }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /auth/password-reset-requests:
+    post:
+      tags: [Account lifecycle]
+      operationId: requestPasswordReset
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmailActionRequest' }
+      responses:
+        '202': { description: Respuesta genérica para evitar enumeración }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/password-resets:
+    post:
+      tags: [Account lifecycle]
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: '#/components/schemas/ConsumeEmailToken' }
+                - type: object
+                  required: [new_password]
+                  properties:
+                    new_password: { type: string, format: password }
+      responses:
+        '204': { description: Password actualizado y sesiones refresh revocadas }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /platform/tenants:
+    get:
+      tags: [Platform administration]
+      operationId: listTenants
+      security:
+        - platformBearer: []
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          description: Tenants de la plataforma autenticada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TenantPage' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Platform administration]
+      operationId: createTenant
+      description: Requiere una credencial de plataforma activa con scope platform:tenants:write.
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, name]
+              properties:
+                slug: { type: string, pattern: '^[a-z0-9-]+$' }
+                name: { type: string, minLength: 1, maxLength: 200 }
+      responses:
+        '201':
+          description: Tenant creado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /platform/tenants/{tenant_id}:
+    parameters:
+      - { $ref: '#/components/parameters/TenantId' }
+    get:
+      tags: [Platform administration]
+      operationId: getTenant
+      security:
+        - platformBearer: []
+      responses:
+        '200':
+          description: Tenant de la plataforma autenticada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Platform administration]
+      operationId: updateTenant
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                name: { type: string, maxLength: 200 }
+                slug: { type: string, pattern: '^[a-z0-9-]+$', maxLength: 80 }
+                status: { type: string, enum: [active, suspended] }
+      responses:
+        '200':
+          description: Tenant actualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /platform/users:
+    get:
+      tags: [Platform administration]
+      operationId: listPlatformUsers
+      security:
+        - platformBearer: []
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+        - { name: email, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Usuarios de la plataforma
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserPage' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /platform/users/{user_id}:
+    parameters:
+      - name: user_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Platform administration]
+      operationId: getPlatformUser
+      security:
+        - platformBearer: []
+      responses:
+        '200':
+          description: Usuario dentro de plataforma
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlatformUser' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Platform administration]
+      operationId: updatePlatformUser
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                is_active: { type: boolean }
+                display_name: { type: string, maxLength: 200 }
+      responses:
+        '200':
+          description: Usuario actualizado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlatformUser' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /platform/tenants/{tenant_id}/memberships:
+    parameters:
+      - { $ref: '#/components/parameters/TenantId' }
+    get:
+      tags: [Platform administration]
+      operationId: listTenantMemberships
+      description: Requiere scope platform:users:read.
+      security:
+        - platformBearer: []
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200':
+          description: Membresías del tenant de la plataforma autenticada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MembershipPage' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Platform administration]
+      operationId: createTenantMembership
+      description: Requiere scope platform:users:write; agrega una cuenta existente de esta plataforma.
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: string, format: uuid }
+                function: { type: string, maxLength: 120 }
+      responses:
+        '201':
+          description: Membresía creada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Membership' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /platform/tenants/{tenant_id}/memberships/{membership_id}:
+    parameters:
+      - { $ref: '#/components/parameters/TenantId' }
+      - name: membership_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Platform administration]
+      operationId: updateTenantMembership
+      description: Requiere scope platform:users:write; permite cambiar status o function.
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                status: { type: string, enum: [active, suspended] }
+                function: { type: string, maxLength: 120 }
+      responses:
+        '200':
+          description: Membresía actualizada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Membership' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /platform/roles:
+    get:
+      tags: [Roles]
+      operationId: listRoles
+      security:
+        - platformBearer: []
+      responses:
+        '200':
+          description: Roles visibles para la plataforma autenticada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Role' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Roles]
+      operationId: createRole
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleInput' }
+      responses:
+        '201':
+          description: Rol creado
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Role' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /platform/tenant-role-templates:
+    get:
+      tags: [Roles]
+      operationId: listTenantRoleTemplates
+      security:
+        - platformBearer: []
+      responses:
+        '200': { description: Plantillas para clonar roles en tenants }
+    post:
+      tags: [Roles]
+      operationId: createTenantRoleTemplate
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleInput' }
+      responses:
+        '201': { description: Plantilla creada }
+  /platform/roles/{role_id}:
+    parameters:
+      - name: role_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Roles]
+      operationId: updateRole
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleInput' }
+      responses:
+        '200': { description: Rol actualizado }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Roles]
+      operationId: deactivateRole
+      description: Desactiva el rol; no elimina físicamente asignaciones históricas.
+      security:
+        - platformBearer: []
+      responses:
+        '204': { description: Rol desactivado }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /platform/users/{user_id}/roles:
+    get:
+      tags: [Roles]
+      operationId: getPlatformUserRoles
+      security:
+        - platformBearer: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Roles globales asignados al usuario }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Roles]
+      operationId: replacePlatformUserRoles
+      security:
+        - platformBearer: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role_ids]
+              properties:
+                role_ids: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        '200': { description: Asignaciones globales reemplazadas }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /platform/tenants/{tenant_id}/memberships/{membership_id}/roles:
+    get:
+      tags: [Roles]
+      operationId: getTenantMembershipRoles
+      security:
+        - platformBearer: []
+        - iamAccessToken: []
+      parameters:
+        - name: tenant_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: membership_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Roles asignados; usuarios solo consultan su propia membresía }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Roles]
+      operationId: replaceMembershipRoles
+      description: >-
+        Service credential requiere platform:roles:write. Admin tenant usa JWT
+        y permiso iam.memberships.roles.assign, limitado al tenant activo y grant policy.
+      security:
+        - platformBearer: []
+        - iamAccessToken: []
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - name: membership_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role_ids]
+              properties:
+                role_ids: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        '200': { description: Asignaciones tenant reemplazadas atómicamente }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /platform/tenants/{tenant_id}/invitations:
+    get:
+      tags: [Platform administration]
+      operationId: listTenantInvitations
+      security:
+        - platformBearer: []
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - { $ref: '#/components/parameters/PageSize' }
+      responses:
+        '200': { description: Invitaciones del tenant autenticado }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Platform administration]
+      operationId: createTenantInvitation
+      security:
+        - platformBearer: []
+      parameters:
+        - { $ref: '#/components/parameters/TenantId' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                role_ids: { type: array, uniqueItems: true, items: { type: string, format: uuid } }
+      responses:
+        '202': { description: Invitación solicitada; respuesta no enumera usuarios }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /platform/invitations/{invitation_id}/resends:
+    post:
+      tags: [Platform administration]
+      operationId: resendInvitation
+      security:
+        - platformBearer: []
+      parameters:
+        - name: invitation_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '202': { description: Invitación vigente reenviada con token nuevo }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /platform/oauth/google:
+    get:
+      tags: [Platform administration]
+      operationId: getGoogleConfiguration
+      security:
+        - platformBearer: []
+      responses:
+        '200':
+          description: Configuración no sensible; nunca incluye client secret
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  mode: { type: string, enum: [shared, platform] }
+                  client_id: { type: string }
+                  redirect_uri: { type: string, format: uri }
+                  has_client_secret: { type: boolean }
+    put:
+      tags: [Platform administration]
+      operationId: setGoogleConfiguration
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: { type: string, enum: [shared, platform] }
+                client_id: { type: string }
+                client_secret: { type: string, writeOnly: true }
+                redirect_uri: { type: string, format: uri }
+      responses:
+        '204': { description: Configuración guardada; secreto cifrado en reposo }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /platform/email-templates/{purpose}:
+    parameters:
+      - name: purpose
+        in: path
+        required: true
+        schema: { type: string, enum: [invite, verify_email, password_reset] }
+    get:
+      tags: [Email templates]
+      operationId: getEmailTemplate
+      security:
+        - platformBearer: []
+      responses:
+        '200':
+          description: Plantilla y catálogo de variables permitidas
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmailTemplate' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Email templates]
+      operationId: saveEmailTemplate
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, html]
+              properties:
+                subject: { type: string, maxLength: 200 }
+                html: { type: string, maxLength: 100000 }
+                text: { type: string, maxLength: 100000 }
+                activate: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Plantilla validada y guardada en nueva versión
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EmailTemplate' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /platform/email-templates/{purpose}/test-deliveries:
+    post:
+      tags: [Email templates]
+      operationId: sendTemplateTestDelivery
+      security:
+        - platformBearer: []
+      parameters:
+        - name: purpose
+          in: path
+          required: true
+          schema: { type: string, enum: [invite, verify_email, password_reset] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient]
+              properties:
+                recipient: { type: string, format: email }
+      responses:
+        '202': { description: Previsualización enviada sin token de acción real }
+  /platform/credentials:
+    post:
+      tags: [Credentials]
+      operationId: createPlatformCredential
+      security:
+        - platformBearer: []
+      description: Requiere platform:credentials:rotate. Bootstrap inicial es fuera de banda.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scopes]
+              properties:
+                scopes: { type: array, uniqueItems: true, items: { type: string } }
+                expires_at: { type: [string, 'null'], format: date-time }
+      responses:
+        '201':
+          description: Secreto de credencial mostrado una única vez
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credential_id, secret, scopes, expires_at]
+                properties:
+                  credential_id: { type: string }
+                  secret: { type: string, writeOnly: true }
+                  scopes: { type: array, items: { type: string } }
+                  expires_at: { type: [string, 'null'], format: date-time }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /platform/credentials/{credential_id}:
+    delete:
+      tags: [Credentials]
+      operationId: revokePlatformCredential
+      security:
+        - platformBearer: []
+      parameters:
+        - name: credential_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '204': { description: Credencial revocada }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /auth/sessions/current/profile:
+    get:
+      tags: [Session]
+      operationId: getCurrentProfile
+      security:
+        - iamAccessToken: []
+      responses:
+        '200':
+          description: Identidad IAM y contexto autorizado para resolver el perfil consumidor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user_id, platform_id, platform_slug, email, tenant_id, global_roles, tenant_roles, permissions]
+                properties:
+                  user_id: { type: string, format: uuid }
+                  platform_id: { type: string, format: uuid }
+                  platform_slug: { type: string }
+                  email: { type: string, format: email }
+                  display_name: { type: string }
+                  tenant_id: { type: [string, 'null'], format: uuid }
+                  global_roles: { type: array, items: { type: string } }
+                  tenant_roles: { type: array, items: { type: string } }
+                  permissions: { type: array, items: { type: string } }
+  /auth/tenants:
+    post:
+      tags: [Session]
+      operationId: createSelfServiceTenant
+      security:
+        - iamAccessToken: []
+      description: Requiere que la plataforma habilite creación self-service y defina su plantilla owner.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug, name]
+              properties:
+                slug: { type: string, maxLength: 80 }
+                name: { type: string, maxLength: 200 }
+                refresh_token: { type: string, minLength: 32, maxLength: 128, writeOnly: true }
+      responses:
+        '201':
+          description: Tenant y membership owner creados; sesión rotada al nuevo tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tenant, membership_id, session]
+                properties:
+                  tenant:
+                    type: object
+                    required: [id, slug, name]
+                    properties:
+                      id: { type: string, format: uuid }
+                      slug: { type: string }
+                      name: { type: string }
+                  membership_id: { type: string, format: uuid }
+                  session: { type: object }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /platform/settings:
+    get:
+      tags: [Platform administration]
+      operationId: getPlatformSettings
+      security:
+        - platformBearer: []
+      responses:
+        '200': { description: Configuración de cardinalidad, callbacks y self-service de la plataforma }
+    patch:
+      tags: [Platform administration]
+      operationId: updatePlatformSettings
+      security:
+        - platformBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allow_multiple_global_roles: { type: boolean }
+                allow_multiple_tenant_roles: { type: boolean }
+                allow_self_service_tenant_creation: { type: boolean }
+                self_service_owner_template_id: { type: [string, 'null'], format: uuid }
+                allowed_redirect_uris: { type: array, maxItems: 50, items: { type: string, format: uri } }
+                auth_action_redirect_uri: { type: string, format: uri }
+      responses:
+        '200': { description: Configuración permitida actualizada }
+  /health/live:
+    get:
+      tags: [Keys]
+      operationId: healthLive
+      security: []
+      servers:
+        - url: https://iam.example.com
+      responses:
+        '200': { description: Proceso HTTP en ejecución }
+  /health/ready:
+    get:
+      tags: [Keys]
+      operationId: healthReady
+      security: []
+      servers:
+        - url: https://iam.example.com
+      responses:
+        '200': { description: Servicio listo y base de datos accesible }
+        '503': { description: Dependencia requerida no disponible }
+  /.well-known/jwks.json:
+    get:
+      tags: [Keys]
+      operationId: getJwks
+      servers:
+        - url: https://iam.example.com
+      summary: Claves públicas de firma JWT
+      security: []
+      responses:
+        '200':
+          description: JWKS para verificar JWT RS256; no implica discovery OIDC
+          headers:
+            Cache-Control: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Jwks' }
+components:
+  securitySchemes:
+    platformBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: platform credential
+      description: 'psk_<credential_id>.<secret>; el secreto se almacena solo como hash.'
+    iamAccessToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 emitido por IAM; validar iss, aud, exp, firma y ámbito.
+  parameters:
+    TenantId:
+      name: tenant_id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    PageSize:
+      name: page_size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: { type: string, maxLength: 200 }
+  responses:
+    BadRequest:
+      description: Solicitud o campo no válido
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Unauthorized:
+      description: Credencial inválida, expirada o login no válido
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Credencial válida sin scope o permiso suficiente
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Recurso ausente o fuera del ámbito autorizado
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Estado incompatible, cardinalidad o slug en conflicto
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    RateLimited:
+      description: Límite excedido
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status, code, request_id]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        detail: { type: string }
+        request_id: { type: string, format: uuid }
+        errors: { type: object, additionalProperties: true }
+    Accepted:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    Session:
+      type: object
+      required: [access_token, token_type, expires_in, session_id, refresh_token, context]
+      properties:
+        access_token: { type: string, description: JWT RS256; no registrar ni persistir en logs. }
+        token_type: { type: string, const: Bearer }
+        expires_in: { type: integer, const: 900 }
+        session_id: { type: string, format: uuid }
+        refresh_token:
+          type: string
+          writeOnly: true
+          description: >-
+            Devuelto a backend BFF o cliente nativo. Un BFF browser debe guardarlo
+            del lado servidor y entregar al navegador solo su propia cookie de sesión.
+        context:
+          type: object
+          required: [platform_id, tenant_id]
+          properties:
+            platform_id: { type: string, format: uuid }
+            tenant_id: { type: [string, 'null'], format: uuid }
+    Tenant:
+      type: object
+      required: [id, slug, name, status]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [active, suspended] }
+    TenantMembership:
+      type: object
+      required: [tenant, status]
+      properties:
+        tenant: { $ref: '#/components/schemas/Tenant' }
+        status: { type: string, enum: [active, suspended, invited] }
+        role_codes: { type: array, items: { type: string } }
+    TenantPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Tenant' } }
+        next_cursor: { type: [string, 'null'] }
+    PlatformUser:
+      type: object
+      required: [id, email, is_active, email_verified_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        display_name: { type: [string, 'null'] }
+        is_active: { type: boolean }
+        email_verified_at: { type: [string, 'null'], format: date-time }
+        created_at: { type: string, format: date-time }
+    Membership:
+      type: object
+      required: [id, user_id, email, status, function, joined_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        status: { type: string, enum: [active, suspended] }
+        function: { type: string, maxLength: 120 }
+        joined_at: { type: string, format: date-time }
+    MembershipPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Membership' } }
+        next_cursor: { type: [string, 'null'] }
+    UserPage:
+      type: object
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/PlatformUser' } }
+        next_cursor: { type: [string, 'null'] }
+    RoleInput:
+      type: object
+      required: [scope, code, name, permissions]
+      properties:
+        scope: { type: string, enum: [platform, tenant] }
+        tenant_id: { type: [string, 'null'], format: uuid }
+        code: { type: string, pattern: '^[a-z0-9_.-]+$' }
+        name: { type: string, maxLength: 120 }
+        permissions: { type: array, uniqueItems: true, items: { type: string } }
+        assignable_by_role_codes: { type: array, uniqueItems: true, items: { type: string } }
+    Role:
+      allOf:
+        - { $ref: '#/components/schemas/RoleInput' }
+        - type: object
+          required: [id, status]
+          properties:
+            id: { type: string, format: uuid }
+            status: { type: string, enum: [active, inactive] }
+    EmailActionRequest:
+      type: object
+      required: [platform_slug, email]
+      properties:
+        platform_slug: { type: string }
+        email: { type: string, format: email }
+    ConsumeEmailToken:
+      type: object
+      required: [platform_slug, token]
+      properties:
+        platform_slug: { type: string }
+        token: { type: string, writeOnly: true }
+    EmailTemplate:
+      type: object
+      required: [purpose, subject, html, version, active]
+      properties:
+        purpose: { type: string, enum: [invite, verify_email, password_reset] }
+        subject: { type: string }
+        html: { type: string, description: Variables de catálogo IAM; valores escapados por contexto. }
+        text: { type: [string, 'null'] }
+        version: { type: integer }
+        active: { type: boolean }
+        allowed_variables: { type: array, items: { type: string }, readOnly: true }
+    Jwks:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, use, alg, kid, n, e]
+            properties:
+              kty: { type: string, const: RSA }
+              use: { type: string, const: sig }
+              alg: { type: string, const: RS256 }
+              kid: { type: string }
+              n: { type: string }
+              e: { type: string }

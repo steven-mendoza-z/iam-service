@@ -1,0 +1,31 @@
+@startuml
+title Administración de plataforma, tenants y membresías
+actor "Operador IAM" as Operator
+participant "Django management command" as Bootstrap
+actor "Backend de plataforma" as Client
+participant "API IAM" as API
+database "PostgreSQL" as DB
+
+Operator -> Bootstrap: create_platform(slug, name)
+Bootstrap -> DB: Crear Platform + PlatformCredential
+Bootstrap --> Operator: Mostrar credencial una sola vez
+
+Client -> API: POST /platform/tenants (Bearer psk_...)
+API -> DB: Buscar credencial + plataforma activa
+API -> API: Verificar hash y scope tenants:write
+API -> DB: Crear Tenant + AuditEvent en transacción
+API --> Client: 201 Tenant
+
+Client -> API: POST /platform/tenants/{id}/memberships
+API -> DB: Resolver tenant dentro de platform_id
+API -> DB: Resolver usuario dentro del mismo platform_id
+API -> DB: Crear Membership + AuditEvent
+API --> Client: 201 Membership
+
+Client -> API: POST /platform/credentials (scope credentials:rotate)
+API -> DB: Crear hash de secreto y guardar scopes
+API --> Client: Mostrar secreto nuevo una sola vez
+Client -> API: DELETE /platform/credentials/{credential_id}
+API -> DB: Revocar si queda otra credencial activa
+API --> Client: 204
+@enduml

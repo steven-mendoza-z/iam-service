@@ -1,0 +1,94 @@
+services:
+  db:
+    image: postgres:17.12-alpine3.24
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    networks: [iam_internal]
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.production
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:?set DJANGO_ALLOWED_HOSTS}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      DJANGO_SECRET_KEY_FILE: /run/secrets/django_secret_key
+      IAM_JWT_PRIVATE_KEY_FILE: /run/secrets/iam_jwt_private_key
+      IAM_OAUTH_ENCRYPTION_KEY_FILE: /run/secrets/iam_oauth_encryption_key
+      EMAIL_HOST_PASSWORD_FILE: /run/secrets/iam_smtp_password
+      EMAIL_HOST: ${EMAIL_HOST:-smtp.resend.com}
+      EMAIL_PORT: ${EMAIL_PORT:-587}
+      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-resend}
+      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
+      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-false}
+      EMAIL_TIMEOUT: ${EMAIL_TIMEOUT:-8}
+      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:?set DEFAULT_FROM_EMAIL}
+      IAM_GOOGLE_CLIENT_SECRET_FILE: /run/secrets/iam_google_client_secret
+      IAM_GOOGLE_CLIENT_ID: ${IAM_GOOGLE_CLIENT_ID:-}
+      IAM_GOOGLE_CALLBACK_URL: ${IAM_GOOGLE_CALLBACK_URL:?set IAM_GOOGLE_CALLBACK_URL}
+      IAM_JWT_ISSUER: ${IAM_JWT_ISSUER:?set IAM_JWT_ISSUER}
+      IAM_JWT_ACTIVE_KID: ${IAM_JWT_ACTIVE_KID:?set IAM_JWT_ACTIVE_KID}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
+      SECURE_HSTS_SECONDS: ${SECURE_HSTS_SECONDS:-31536000}
+      IAM_JWT_PUBLIC_KEYS_DIR: /run/iam-jwt-public
+    secrets:
+      - postgres_password
+      - django_secret_key
+      - iam_jwt_private_key
+      - iam_oauth_encryption_key
+      - iam_smtp_password
+      - iam_google_client_secret
+    volumes:
+      - ${IAM_JWT_PUBLIC_KEYS_HOST_DIR:?set IAM_JWT_PUBLIC_KEYS_HOST_DIR}:/run/iam-jwt-public:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    expose: ["8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped
+    networks: [iam_internal, iam_egress]
+
+secrets:
+  postgres_password:
+    file: ${IAM_POSTGRES_PASSWORD_FILE:?set IAM_POSTGRES_PASSWORD_FILE}
+  django_secret_key:
+    file: ${IAM_DJANGO_SECRET_KEY_FILE:?set IAM_DJANGO_SECRET_KEY_FILE}
+  iam_jwt_private_key:
+    file: ${IAM_JWT_PRIVATE_KEY_FILE:?set IAM_JWT_PRIVATE_KEY_FILE}
+  iam_oauth_encryption_key:
+    file: ${IAM_OAUTH_ENCRYPTION_KEY_FILE:?set IAM_OAUTH_ENCRYPTION_KEY_FILE}
+  iam_smtp_password:
+    file: ${IAM_SMTP_PASSWORD_FILE:?set IAM_SMTP_PASSWORD_FILE}
+  iam_google_client_secret:
+    file: ${IAM_GOOGLE_CLIENT_SECRET_FILE:?set IAM_GOOGLE_CLIENT_SECRET_FILE}
+
+volumes:
+  postgres_data:
+
+networks:
+  iam_internal:
+    internal: true
+  iam_egress:

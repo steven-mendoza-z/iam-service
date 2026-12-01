@@ -1,0 +1,20 @@
+@startuml
+title Cambio de tenant activo
+actor User
+participant "Aplicación" as App
+participant "IAM API" as IAM
+database "PostgreSQL" as DB
+User -> App : Elegir tenant
+App -> IAM : PUT /auth/sessions/current/tenant-context + refresh
+IAM -> IAM : Verificar JWT issuer/audience/exp/platform
+IAM -> DB : Verificar membership activa del subject en tenant
+alt membership no válida
+  IAM --> App : 404/403 sin divulgar otro tenant
+else membership válida
+  IAM -> DB : Cargar roles globales + roles del tenant
+  IAM -> DB : Rotar refresh y actualizar contexto atómicamente
+  IAM -> IAM : Firmar JWT RS256 con kid activo
+  IAM --> App : JWT + refresh rotado en JSON
+end
+App -> App : Usar nuevo JWT; servicio valida firma/contexto localmente
+@enduml

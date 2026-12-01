@@ -1,0 +1,119 @@
+@startuml
+title IAM Service — modelo lógico
+hide methods
+skinparam classAttributeIconSize 0
+class Platform {
+  id: UUID
+  slug: string
+  status: enum
+  settings: JSON
+  allow_multiple_global_roles: bool
+  allow_multiple_tenant_roles: bool
+  allow_self_service_tenant_creation: bool
+}
+class PlatformCredential {
+  id: UUID
+  credential_id: string
+  secret_hash: string
+  scopes: string[]
+  expires_at: datetime
+  revoked_at: datetime?
+}
+class PlatformUser {
+  id: UUID
+  normalized_email: string
+  password_hash: string?
+  email_verified_at: datetime?
+  is_active: bool
+  is_suspended: bool
+}
+class ExternalIdentity {
+  id: UUID
+  provider: string
+  provider_subject: string
+  email_verified_at: datetime?
+}
+class Tenant {
+  id: UUID
+  slug: string
+  status: enum
+}
+class Membership {
+  id: UUID
+  status: enum
+  function: string?
+  joined_at: datetime
+}
+class Role {
+  id: UUID
+  scope: platform | tenant
+  code: string
+  permissions: string[]
+  status: enum
+}
+class TenantRoleTemplate {
+  platform_id: UUID
+  code: string
+  permissions: string[]
+}
+class PlatformRoleAssignment
+class TenantRoleAssignment
+class OAuthProviderConfig
+class OAuthTransaction
+class OAuthLoginTicket
+class AuthSession
+class RefreshToken
+class Invitation
+class EmailAction
+class EmailDelivery
+class EmailTemplate {
+  purpose: invite | verify_email | password_reset
+  html: text
+  plain_text: text
+  version: int
+}
+class AuditEvent
+
+Platform "1" *-- "0..*" PlatformCredential
+Platform "1" *-- "0..*" PlatformUser
+Platform "1" *-- "0..*" Tenant
+Platform "1" *-- "0..*" Role
+Platform "1" *-- "0..*" TenantRoleTemplate
+Platform "1" *-- "0..*" EmailTemplate
+PlatformUser "1" -- "0..*" ExternalIdentity
+PlatformUser "1" -- "0..*" Membership
+Tenant "1" -- "0..*" Membership
+PlatformUser "1" -- "0..*" PlatformRoleAssignment
+Role "1" -- "0..*" PlatformRoleAssignment
+Membership "1" -- "0..*" TenantRoleAssignment
+Role "1" -- "0..*" TenantRoleAssignment
+Platform "1" -- "0..*" OAuthProviderConfig
+Platform "1" -- "0..*" OAuthTransaction
+Platform "1" -- "0..*" OAuthLoginTicket
+TenantRoleTemplate "1" --> "0..*" Role : creates roles in tenant
+PlatformUser "1" -- "0..*" AuthSession
+AuthSession "1" *-- "1..*" RefreshToken
+Tenant "1" -- "0..*" Invitation
+PlatformUser "0..1" -- "0..*" EmailAction
+Platform "1" -- "0..*" AuditEvent
+note right of ExternalIdentity
+Unique (platform, provider, subject).
+Google email is not the identity key.
+end note
+note bottom of Membership
+Unique (tenant, user); user and tenant
+must belong to the same platform.
+end note
+note right of PlatformCredential
+Only the secret hash is stored.
+The service credential is shown once.
+end note
+note bottom of Role
+tenant_id NULL = platform role;
+otherwise bound to exactly one tenant.
+assignable_by_role_codes defines tenant
+role delegation policy.
+Once assigned, the role's platform/tenant
+scope is immutable in PostgreSQL.
+end note
+@enduml
