@@ -1,5 +1,6 @@
 import uuid
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
@@ -133,3 +134,57 @@ class TenantRoleAssignment(models.Model):
     def save(self, *args, **kwargs):
         self.full_clean()
         return super().save(*args, **kwargs)
+
+
+class AuthorizationVersion(models.Model):
+    platform = models.ForeignKey("platforms.Platform", on_delete=models.PROTECT)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    version = models.PositiveBigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_authorization_versions"
+        constraints = [
+            models.UniqueConstraint(fields=["platform", "user"], name="uq_iam_authz_version_user")
+        ]
+
+
+class AuthorizationInvalidationOutbox(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    operation_id = models.UUIDField(unique=True, default=uuid.uuid4, editable=False)
+    event_payload = models.JSONField()
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField()
+    claimed_until = models.DateTimeField(null=True, blank=True)
+    claim_token = models.UUIDField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_authorization_invalidation_outbox"
+        indexes = [
+            models.Index(fields=["delivered_at", "next_attempt_at"], name="ix_iam_authz_outbox_due"),
+            models.Index(fields=["claimed_until"], name="ix_iam_authz_outbox_claim"),
+        ]
+
+
+class AuthorizationMutationIdempotency(models.Model):
+    platform = models.ForeignKey("platforms.Platform", on_delete=models.PROTECT)
+    actor_key = models.CharField(max_length=255)
+    idempotency_key = models.CharField(max_length=128)
+    request_fingerprint = models.CharField(max_length=64)
+    response_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    response_body = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_authorization_mutation_idempotency"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["platform", "actor_key", "idempotency_key"],
+                name="uq_iam_authz_idempotency_key",
+            )
+        ]

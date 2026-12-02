@@ -21,6 +21,8 @@ from apps.platforms.serializers import (
     TenantSerializer,
 )
 from apps.platforms.services import record_platform_event
+from apps.roles.authz import record_authorization_change
+from apps.roles.permissions import GatewayMutationMixin, GatewaySignedMutationPermission
 from apps.tenants.models import Membership, Tenant
 from apps.tenants.services import create_tenant_with_role_templates
 
@@ -65,11 +67,17 @@ class TenantListCreateView(PlatformAdminView):
         return Response(TenantSerializer(tenant).data, status=status.HTTP_201_CREATED)
 
 
-class TenantDetailView(PlatformAdminView):
+class TenantDetailView(GatewayMutationMixin, PlatformAdminView):
     scope_by_method = {"GET": "platform:tenants:read", "PATCH": "platform:tenants:write"}
 
     def get_tenant(self, tenant_id):
         return get_object_or_404(Tenant, pk=tenant_id, platform=self.platform)
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method == "PATCH":
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get(self, request, tenant_id):
         return Response(TenantSerializer(self.get_tenant(tenant_id)).data)
@@ -80,7 +88,17 @@ class TenantDetailView(PlatformAdminView):
         serializer.is_valid(raise_exception=True)
         try:
             with transaction.atomic():
+                previous_status = tenant.status
                 tenant = serializer.save()
+                affected_users = (
+                    tenant.memberships.values_list("user_id", flat=True).distinct()
+                    if tenant.status != previous_status
+                    else []
+                )
+                invalidations = record_authorization_change(
+                    platform_id=tenant.platform_id,
+                    user_ids=affected_users,
+                )
                 record_platform_event(
                     request=request,
                     action="tenant.updated",
@@ -91,7 +109,7 @@ class TenantDetailView(PlatformAdminView):
                 )
         except IntegrityError as exc:
             raise Conflict({"slug": "A tenant with this slug already exists."}) from exc
-        return Response(TenantSerializer(tenant).data)
+        return Response({**TenantSerializer(tenant).data, "authz_invalidations": invalidations})
 
 
 class PlatformUserListView(PlatformAdminView):
@@ -108,17 +126,24 @@ class PlatformUserListView(PlatformAdminView):
         return paginator.get_paginated_response(PlatformUserSerializer(page, many=True).data)
 
 
-class PlatformUserDetailView(PlatformAdminView):
+class PlatformUserDetailView(GatewayMutationMixin, PlatformAdminView):
     scope_by_method = {"GET": "platform:users:read", "PATCH": "platform:users:write"}
 
     def get_user(self, user_id):
         return get_object_or_404(self.platform.users, pk=user_id)
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method == "PATCH":
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get(self, request, user_id):
         return Response(PlatformUserSerializer(self.get_user(user_id)).data)
 
     def patch(self, request, user_id):
         user = self.get_user(user_id)
+        previous_is_active = user.is_active
         if "is_active" in request.data:
             user.is_suspended = not bool(request.data["is_active"])
         serializer = PlatformUserSerializer(user, data=request.data, partial=True)
@@ -128,6 +153,10 @@ class PlatformUserDetailView(PlatformAdminView):
             if "is_active" in request.data:
                 user.is_suspended = not user.is_active
                 user.save(update_fields=["is_suspended", "updated_at"])
+            invalidations = record_authorization_change(
+                platform_id=user.platform_id,
+                user_ids=[user.pk] if previous_is_active != user.is_active else [],
+            )
             record_platform_event(
                 request=request,
                 action="user.updated",
@@ -135,7 +164,7 @@ class PlatformUserDetailView(PlatformAdminView):
                 object_id=user.pk,
                 details={"is_active": user.is_active},
             )
-        return Response(PlatformUserSerializer(user).data)
+        return Response({**PlatformUserSerializer(user).data, "authz_invalidations": invalidations})
 
 
 class MembershipListCreateView(PlatformAdminView):
@@ -181,8 +210,13 @@ class MembershipListCreateView(PlatformAdminView):
         return Response(MembershipSerializer(membership).data, status=status.HTTP_201_CREATED)
 
 
-class MembershipDetailView(PlatformAdminView):
+class MembershipDetailView(GatewayMutationMixin, PlatformAdminView):
     scope_by_method = {"PATCH": "platform:users:write"}
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def patch(self, request, tenant_id, membership_id):
         membership = get_object_or_404(
@@ -196,7 +230,12 @@ class MembershipDetailView(PlatformAdminView):
         serializer = MembershipSerializer(membership, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
+            previous_status = membership.status
             membership = serializer.save()
+            invalidations = record_authorization_change(
+                platform_id=membership.platform_id,
+                user_ids=[membership.user_id] if previous_status != membership.status else [],
+            )
             record_platform_event(
                 request=request,
                 action="membership.updated",
@@ -205,7 +244,7 @@ class MembershipDetailView(PlatformAdminView):
                 tenant=membership.tenant,
                 details={"tenant_id": str(membership.tenant_id), "status": membership.status},
             )
-        return Response(MembershipSerializer(membership).data)
+        return Response({**MembershipSerializer(membership).data, "authz_invalidations": invalidations})
 
 
 class PlatformSettingsView(PlatformAdminView):

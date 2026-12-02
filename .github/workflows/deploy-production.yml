@@ -1,0 +1,122 @@
+name: Deploy production
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iam-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project and development tools
+        run: python -m pip install -e '.[dev]'
+      - name: Lint
+        run: ruff check .
+      - name: Check formatting
+        run: ruff format --check .
+      - name: Django system checks
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+        run: python manage.py check
+      - name: Ensure migrations are committed
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+        run: python manage.py makemigrations --check --dry-run
+
+  proxy:
+    if: github.ref == 'refs/heads/main'
+    needs: quality
+    uses: steven-mendoza-z/nginx-server/.github/workflows/deploy.yml@main
+    with:
+      host: ${{ vars.DEPLOY_HOST }}
+      username: ${{ vars.DEPLOY_USER }}
+      port: ${{ fromJSON(vars.DEPLOY_PORT) }}
+      email: ${{ vars.LETSENCRYPT_EMAIL }}
+      version: latest
+      install_path: nginx-infra
+      network_name: nginx-proxy-net
+    secrets:
+      ssh_private_key: ${{ secrets.DEPLOY_SSH_KEY }}
+      ssh_host_fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: [quality, proxy]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    steps:
+      - name: Configure SSH
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST"
+          test -n "$DEPLOY_USER"
+          test -n "$DEPLOY_PORT"
+          test -n "$DEPLOY_KNOWN_HOSTS"
+          test -n "$DEPLOY_SSH_KEY"
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/iam_deploy_key"
+          chmod 600 "$HOME/.ssh/iam_deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Deploy on server
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_PATH"
+          printf -v remote_command 'DEPLOY_PATH=%q DEPLOY_SHA=%q bash -s' "$DEPLOY_PATH" "$DEPLOY_SHA"
+          ssh -i "$HOME/.ssh/iam_deploy_key" \
+            -p "$DEPLOY_PORT" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "Deployment checkout has local changes; refusing to overwrite them." >&2
+            exit 1
+          fi
+          git fetch origin main
+          git cat-file -e "${DEPLOY_SHA}^{commit}"
+          git merge-base --is-ancestor "$DEPLOY_SHA" origin/main
+          git checkout --detach "$DEPLOY_SHA"
+          compose=(docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml)
+          "${compose[@]}" build web authz-outbox-worker
+          "${compose[@]}" up -d db
+          bash ops/backup/pre-deploy-backup.sh
+          "${compose[@]}" stop web authz-outbox-worker
+          "${compose[@]}" run --rm web python manage.py migrate --noinput
+          "${compose[@]}" up -d web authz-outbox-worker
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error http://127.0.0.1:8000/health/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "IAM readiness check did not pass within 60 seconds." >&2
+          exit 1
+          REMOTE

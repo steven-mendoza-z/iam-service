@@ -11,6 +11,8 @@ from apps.audit.models import AuditEvent
 from apps.platforms.authentication import PlatformScopePermission
 from apps.roles.authentication import PlatformOrUserAuthentication
 from apps.roles.models import PlatformRoleAssignment, Role, TenantRoleAssignment, TenantRoleTemplate
+from apps.roles.authz import record_authorization_change
+from apps.roles.permissions import GatewayMutationAPIView, GatewaySignedMutationPermission
 from apps.roles.serializers import (
     RoleAssignmentSerializer,
     RoleSerializer,
@@ -20,13 +22,19 @@ from apps.roles.services import replace_global_roles, replace_tenant_roles
 from apps.tenants.models import Membership, Tenant
 
 
-class RoleCollectionView(APIView):
+class RoleCollectionView(GatewayMutationAPIView):
     permission_classes = [IsAuthenticated, PlatformScopePermission]
     scope_by_method = {"GET": "platform:roles:read", "POST": "platform:roles:write"}
 
     @property
     def platform(self):
         return self.request.auth.platform
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method == "POST":
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get(self, request):
         roles = Role.objects.filter(platform=self.platform).order_by("tenant_id", "code")
@@ -48,23 +56,30 @@ class RoleCollectionView(APIView):
                     object_id=str(role.pk),
                     request_id=request.request_id,
                 )
+                invalidations = record_authorization_change(platform_id=self.platform.pk, user_ids=[])
         except IntegrityError as exc:
             raise ValidationError(
                 {"code": "A role with this code already exists in the scope."}
             ) from exc
         return Response(
-            RoleSerializer(role, context={"platform": self.platform}).data,
+            {**RoleSerializer(role, context={"platform": self.platform}).data, "authz_invalidations": invalidations},
             status=status.HTTP_201_CREATED,
         )
 
 
-class RoleDetailView(APIView):
+class RoleDetailView(GatewayMutationAPIView):
     permission_classes = [IsAuthenticated, PlatformScopePermission]
     scope_by_method = {
         "GET": "platform:roles:read",
         "PATCH": "platform:roles:write",
         "DELETE": "platform:roles:write",
     }
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method in {"PATCH", "DELETE"}:
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get_role(self, request, role_id):
         return get_object_or_404(Role, pk=role_id, platform=request.auth.platform)
@@ -84,6 +99,21 @@ class RoleDetailView(APIView):
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
             role = serializer.save()
+            if {"permissions", "status"}.intersection(serializer.validated_data):
+                user_ids = set(
+                    PlatformRoleAssignment.objects.filter(role=role).values_list("user_id", flat=True)
+                )
+                user_ids.update(
+                    TenantRoleAssignment.objects.filter(role=role).values_list(
+                        "membership__user_id", flat=True
+                    )
+                )
+            else:
+                user_ids = set()
+            invalidations = record_authorization_change(
+                platform_id=role.platform_id,
+                user_ids=user_ids,
+            )
             AuditEvent.objects.create(
                 platform=role.platform,
                 tenant=role.tenant,
@@ -95,13 +125,30 @@ class RoleDetailView(APIView):
                 details={"updated_fields": sorted(serializer.validated_data)},
                 request_id=request.request_id,
             )
-        return Response(RoleSerializer(role, context={"platform": request.auth.platform}).data)
+        return Response(
+            {
+                **RoleSerializer(role, context={"platform": request.auth.platform}).data,
+                "authz_invalidations": invalidations,
+            }
+        )
 
     def delete(self, request, role_id):
         role = self.get_role(request, role_id)
         with transaction.atomic():
             role.status = "inactive"
             role.save(update_fields=["status", "updated_at"])
+            user_ids = set(
+                PlatformRoleAssignment.objects.filter(role=role).values_list("user_id", flat=True)
+            )
+            user_ids.update(
+                TenantRoleAssignment.objects.filter(role=role).values_list(
+                    "membership__user_id", flat=True
+                )
+            )
+            invalidations = record_authorization_change(
+                platform_id=role.platform_id,
+                user_ids=user_ids,
+            )
             AuditEvent.objects.create(
                 platform=role.platform,
                 tenant=role.tenant,
@@ -112,7 +159,7 @@ class RoleDetailView(APIView):
                 object_id=str(role.pk),
                 request_id=request.request_id,
             )
-        return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response({"deleted": True, "authz_invalidations": invalidations})
 
 
 class TenantRoleTemplateCollectionView(APIView):
@@ -142,9 +189,15 @@ class TenantRoleTemplateCollectionView(APIView):
         return Response(TenantRoleTemplateSerializer(item).data, status=status.HTTP_201_CREATED)
 
 
-class PlatformUserRoleAssignmentView(APIView):
+class PlatformUserRoleAssignmentView(GatewayMutationAPIView):
     permission_classes = [IsAuthenticated, PlatformScopePermission]
     scope_by_method = {"GET": "platform:roles:read", "PUT": "platform:roles:write"}
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method == "PUT":
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get(self, request, user_id):
         user = get_object_or_404(
@@ -174,6 +227,10 @@ class PlatformUserRoleAssignmentView(APIView):
                 role_ids=serializer.validated_data["role_ids"],
                 request_id=request.request_id,
             )
+            invalidations = record_authorization_change(
+                platform_id=request.auth.platform.pk,
+                user_ids=[user_id],
+            )
             AuditEvent.objects.create(
                 platform=request.auth.platform,
                 actor_type="platform",
@@ -191,13 +248,20 @@ class PlatformUserRoleAssignmentView(APIView):
             {
                 "role_ids": [str(role.pk) for role in roles],
                 "role_codes": [role.code for role in roles],
+                "authz_invalidations": invalidations,
             }
         )
 
 
-class TenantMembershipRoleAssignmentView(APIView):
+class TenantMembershipRoleAssignmentView(GatewayMutationAPIView):
     authentication_classes = [PlatformOrUserAuthentication]
     permission_classes = [IsAuthenticated]
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.request.method == "PUT":
+            permissions.append(GatewaySignedMutationPermission())
+        return permissions
 
     def get(self, request, tenant_id, membership_id):
         credential = request.auth if hasattr(request.auth, "scopes") else None
@@ -303,6 +367,10 @@ class TenantMembershipRoleAssignmentView(APIView):
                 role_ids=role_ids,
                 request_id=request.request_id,
             )
+            invalidations = record_authorization_change(
+                platform_id=platform.pk,
+                user_ids=[membership.user_id],
+            )
             AuditEvent.objects.create(
                 platform=platform,
                 tenant=tenant,
@@ -321,6 +389,7 @@ class TenantMembershipRoleAssignmentView(APIView):
             {
                 "role_ids": [str(role.pk) for role in roles],
                 "role_codes": [role.code for role in roles],
+                "authz_invalidations": invalidations,
             }
         )
 

@@ -20,7 +20,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    environment:
+    environment: &iam-runtime-environment
       DJANGO_SETTINGS_MODULE: config.settings.production
       DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:?set DJANGO_ALLOWED_HOSTS}
       POSTGRES_HOST: db
@@ -44,17 +44,25 @@ services:
       IAM_GOOGLE_CALLBACK_URL: ${IAM_GOOGLE_CALLBACK_URL:?set IAM_GOOGLE_CALLBACK_URL}
       IAM_JWT_ISSUER: ${IAM_JWT_ISSUER:?set IAM_JWT_ISSUER}
       IAM_JWT_ACTIVE_KID: ${IAM_JWT_ACTIVE_KID:?set IAM_JWT_ACTIVE_KID}
+      IAM_GATEWAY_EVENT_SECRET_FILE: /run/secrets/iam_gateway_event_secret
+      IAM_GATEWAY_EVENT_URLS: ${IAM_GATEWAY_EVENT_URLS:?set IAM_GATEWAY_EVENT_URLS}
+      IAM_GATEWAY_EVENT_TIMEOUT_SECONDS: ${IAM_GATEWAY_EVENT_TIMEOUT_SECONDS:-5}
       DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
       SECURE_HSTS_SECONDS: ${SECURE_HSTS_SECONDS:-31536000}
       IAM_JWT_PUBLIC_KEYS_DIR: /run/iam-jwt-public
-    secrets:
+      VIRTUAL_HOST: ${IAM_PUBLIC_HOST:?set IAM_PUBLIC_HOST}
+      LETSENCRYPT_HOST: ${IAM_PUBLIC_HOST:?set IAM_PUBLIC_HOST}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:?set LETSENCRYPT_EMAIL}
+      VIRTUAL_PORT: "8000"
+    secrets: &iam-runtime-secrets
       - postgres_password
       - django_secret_key
       - iam_jwt_private_key
       - iam_oauth_encryption_key
       - iam_smtp_password
       - iam_google_client_secret
-    volumes:
+      - iam_gateway_event_secret
+    volumes: &iam-runtime-volumes
       - ${IAM_JWT_PUBLIC_KEYS_HOST_DIR:?set IAM_JWT_PUBLIC_KEYS_HOST_DIR}:/run/iam-jwt-public:ro
     depends_on:
       db:
@@ -68,6 +76,23 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
+    restart: unless-stopped
+    networks:
+      iam_internal: {}
+      iam_egress: {}
+      iam_proxy: {}
+
+  authz-outbox-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["python", "manage.py", "dispatch_authz_outbox", "--loop"]
+    environment: *iam-runtime-environment
+    secrets: *iam-runtime-secrets
+    volumes: *iam-runtime-volumes
+    depends_on:
+      db:
+        condition: service_healthy
     restart: unless-stopped
     networks: [iam_internal, iam_egress]
 
@@ -84,6 +109,8 @@ secrets:
     file: ${IAM_SMTP_PASSWORD_FILE:?set IAM_SMTP_PASSWORD_FILE}
   iam_google_client_secret:
     file: ${IAM_GOOGLE_CLIENT_SECRET_FILE:?set IAM_GOOGLE_CLIENT_SECRET_FILE}
+  iam_gateway_event_secret:
+    file: ${IAM_GATEWAY_EVENT_SECRET_FILE:?set IAM_GATEWAY_EVENT_SECRET_FILE}
 
 volumes:
   postgres_data:
@@ -92,3 +119,6 @@ networks:
   iam_internal:
     internal: true
   iam_egress:
+  iam_proxy:
+    external: true
+    name: ${NGINX_PROXY_NETWORK:-nginx-proxy-net}

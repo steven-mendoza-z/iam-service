@@ -4,11 +4,13 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
-import jwt
+from django.db import transaction
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
+import jwt
 
 
 def _b64url(value: int) -> str:
@@ -62,9 +64,18 @@ def _load_keys() -> tuple[str, dict[str, object], dict[str, object]]:
     return active_kid, private_key, jwks
 
 
+@transaction.atomic
 def encode_access_token(*, session, now) -> str:
     active_kid, private_key, _ = _load_keys()
     from apps.roles.services import authorities_for_session
+    from apps.roles.models import AuthorizationVersion
+
+    version_row, _ = AuthorizationVersion.objects.get_or_create(
+        platform_id=session.platform_id,
+        user_id=session.user_id,
+        defaults={"version": 0},
+    )
+    version_row = AuthorizationVersion.objects.select_for_update().get(pk=version_row.pk)
 
     issued_at = int(now.timestamp())
     payload = {
@@ -77,6 +88,7 @@ def encode_access_token(*, session, now) -> str:
         "sid": str(session.pk),
         "platform_id": str(session.platform_id),
         "tenant_id": str(session.tenant_id) if session.tenant_id else None,
+        "authz_version": version_row.version,
         **authorities_for_session(session),
     }
     return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": active_kid})

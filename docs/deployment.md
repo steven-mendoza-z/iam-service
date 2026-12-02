@@ -17,22 +17,33 @@ python manage.py runserver
 
 1. Clonar el repo en `/srv/iam-service` y copiar `.env.production.example` como `/etc/iam-service/compose.env`. En el ejemplo de producción, cambiar el archivo de interpolación al ejecutar Compose con `--env-file /etc/iam-service/compose.env`.
 2. Crear los archivos indicados por `IAM_*_FILE` con permisos mínimos y lectura para el UID 10001 del contenedor web (por ejemplo, propietario `10001:10001`, modo `0400`). Crear clave RSA activa y pública con `python manage.py create_jwt_keypair --kid <kid> --private-output <ruta-protegida> --public-directory <directorio-publico>`; instalar claves públicas en `IAM_JWT_PUBLIC_KEYS_HOST_DIR` y configurar el mismo `kid`. No sobrescribir una clave activa para rotarla.
-3. Completar dominio HTTPS, `ALLOWED_HOSTS`, callback Google, cuenta Google, SMTP y `DEFAULT_FROM_EMAIL` de un dominio verificado. El reverse proxy TLS del host debe reenviar a `127.0.0.1:8000`; mantener PostgreSQL sin publicación de puerto. Producción redirige HTTP a HTTPS y envía HSTS por un año por defecto; confirmar TLS válido antes de publicar el dominio.
+3. Configurar `IAM_PUBLIC_HOST` y `LETSENCRYPT_EMAIL` en `compose.env`, junto con `DJANGO_ALLOWED_HOSTS`, el callback Google, SMTP y `DEFAULT_FROM_EMAIL`. El DNS del dominio debe apuntar a esta VM y los puertos 80/443 deben estar disponibles para `nginx-server`; su workflow administra Nginx y solicita el certificado TLS. IAM se une a la red externa `NGINX_PROXY_NETWORK` (por defecto `nginx-proxy-net`) y publica el puerto interno 8000 para el proxy. PostgreSQL sigue sin publicar puertos. Producción redirige HTTP a HTTPS y envía HSTS por un año por defecto; confirmar TLS válido antes de publicar el dominio.
 4. Reemplazar `POSTGRES_PASSWORD` por valor aleatorio y poner el mismo valor en el archivo `IAM_POSTGRES_PASSWORD_FILE`. Compose lo entrega al contenedor DB para que backup-sys pueda ejecutar `pg_dump` con `POSTGRES_PASSWORD_ENV`, y lo monta como secreto para Django. Mantener ambos archivos solo legibles por el usuario de despliegue; Docker daemon y acceso a Compose equivalen a privilegio root.
 5. Instalar el binario backup-sys de una release inmutable, copiar `ops/backup/backup-sys.env.example` a `/etc/iam-service/backup-sys.env`, restringir permisos, e ingresar bucket y credenciales R2 de mínimo privilegio. Aplicar lifecycle de 30 días directamente en el bucket.
 6. Instalar `ops/backup/iam-backup.service` y `.timer`; conectar la alerta de fallo de systemd al canal operativo existente. No marcar backups como operativos hasta confirmar subida y recuperación desde R2.
 7. Validar SMTP en staging mediante `POST /api/v1/platform/email-templates/{purpose}/test-deliveries` con credencial de plataforma que tenga `platform:templates:write`; verificar recepción, remitente verificado y logs sin contenido sensible.
-8. Construir y desplegar después del respaldo bloqueante:
+8. Construir y desplegar después del respaldo bloqueante. Se detiene el web antes de migrar para evitar tráfico durante un cambio de esquema; planificar una ventana breve de mantenimiento:
 
 ```sh
 docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml build
 docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml up -d db
 ops/backup/pre-deploy-backup.sh
+docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml stop web
 docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml run --rm web python manage.py migrate --noinput
 docker compose --env-file /etc/iam-service/compose.env -f docker-compose.production.yml up -d web
 ```
 
-La migración de esquema debe ejecutarse con un procedimiento de release que impida tráfico incompatible. El script de respaldo devuelve error y, por `set -e`, detiene el paso siguiente si el respaldo falla.
+El script de respaldo devuelve error y, por `set -e`, detiene el paso siguiente si el respaldo falla. Si la migración falla, web permanecerá detenido para evitar servir tráfico con esquema incompatible; revisar logs y recuperar manualmente antes de reanudar.
+
+## Despliegue desde GitHub Actions
+
+`.github/workflows/deploy-production.yml` ejecuta los mismos chequeos estáticos que CI y despliega únicamente cuando se inicia manualmente desde `main`. Configura el environment `production` en GitHub y, si aplica, exige revisión antes de permitir el job.
+
+En **Settings → Secrets and variables → Actions** configura como variables de repositorio `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_PORT`, `DEPLOY_PATH`, `DEPLOY_KNOWN_HOSTS`, `SSH_HOST_FINGERPRINT` y `LETSENCRYPT_EMAIL`. El job que llama a un workflow reutilizable no puede seleccionar un GitHub Environment; por eso el proxy recibe estos valores desde variables y secretos del repositorio. En **Repository secrets** configura `DEPLOY_SSH_KEY`, clave privada dedicada sin passphrase para conectar al servidor. Fija `DEPLOY_KNOWN_HOSTS` con la host key verificada fuera de banda (si usas un puerto no estándar, el formato es `[host]:port`); `SSH_HOST_FINGERPRINT` debe ser la huella SHA256 del host key SSH y el workflow reutilizable la verifica en Nginx. No uses `ssh-keyscan` durante el workflow como verificación de confianza.
+
+El usuario SSH del servidor debe tener acceso a Docker Compose, `curl` y Git; el checkout en `DEPLOY_PATH` debe estar limpio y tener `origin` apuntando a este repositorio. Si el repositorio es privado, configura además en el servidor una deploy key de solo lectura para que `git pull` pueda leer `main`. Docker concede privilegios equivalentes a root: limita el acceso SSH a este usuario y protege `DEPLOY_SSH_KEY` en GitHub.
+
+El job `proxy` llama al workflow reutilizable de `steven-mendoza-z/nginx-server` antes del despliegue de IAM; ambos usan el mismo host, usuario, puerto y clave SSH. Los valores de `IAM_PUBLIC_HOST`, `LETSENCRYPT_EMAIL` y `NGINX_PROXY_NETWORK` en `/etc/iam-service/compose.env` deben corresponder al dominio, correo y red del job `proxy`. El job del proxy crea la red compartida y actualiza Nginx/ACME. El workflow de IAM no recibe la configuración de Django ni secretos de producción. Estos permanecen en `/etc/iam-service/compose.env`, sus archivos de secreto y `/etc/iam-service/backup-sys.env` en la VM. El workflow construye la imagen, levanta PostgreSQL, ejecuta `pre-deploy`, detiene web durante la migración, levanta Django y comprueba readiness. Ante un error de backup o migración, se detiene; si falla la migración, web queda detenido y requiere recuperación operativa.
 
 ## Secretos y claves
 

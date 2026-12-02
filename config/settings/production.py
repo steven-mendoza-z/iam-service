@@ -1,6 +1,7 @@
 """Production-safe settings with mandatory external secrets and HTTPS."""
 
 import os
+from urllib.parse import urlsplit
 
 from .base import *  # noqa: F403
 
@@ -21,6 +22,22 @@ if not all((IAM_JWT_ACTIVE_KID, IAM_JWT_PRIVATE_KEY_FILE, IAM_JWT_PUBLIC_KEYS_DI
         "IAM_JWT_ACTIVE_KID, IAM_JWT_PRIVATE_KEY_FILE and IAM_JWT_PUBLIC_KEYS_DIR are required."
     )
 IAM_OAUTH_ENCRYPTION_KEY = read_secret("IAM_OAUTH_ENCRYPTION_KEY", required=True)  # noqa: F405
+IAM_GATEWAY_EVENT_SECRET = read_secret("IAM_GATEWAY_EVENT_SECRET", required=True)  # noqa: F405
+if len(IAM_GATEWAY_EVENT_SECRET) < 32:
+    raise RuntimeError("IAM_GATEWAY_EVENT_SECRET must contain at least 32 characters.")
+IAM_GATEWAY_EVENT_URLS = env_csv("IAM_GATEWAY_EVENT_URLS")  # noqa: F405
+if not IAM_GATEWAY_EVENT_URLS:
+    raise RuntimeError("IAM_GATEWAY_EVENT_URLS must contain at least one Gateway event endpoint.")
+if any(
+    urlsplit(url).scheme != "https"
+    or not urlsplit(url).netloc
+    or urlsplit(url).username
+    or urlsplit(url).password
+    or urlsplit(url).query
+    or urlsplit(url).fragment
+    for url in IAM_GATEWAY_EVENT_URLS
+):
+    raise RuntimeError("IAM_GATEWAY_EVENT_URLS entries must be HTTPS URLs.")
 IAM_GOOGLE_CALLBACK_URL = os.environ.get("IAM_GOOGLE_CALLBACK_URL", "")
 if not IAM_GOOGLE_CALLBACK_URL.startswith("https://"):
     raise RuntimeError("IAM_GOOGLE_CALLBACK_URL must be an HTTPS URL in production.")
