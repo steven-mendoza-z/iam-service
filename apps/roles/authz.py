@@ -49,6 +49,9 @@ def record_authorization_change(*, platform_id, user_ids) -> list[dict]:
         batches = [[]]
     events = []
     secret = settings.IAM_GATEWAY_EVENT_SECRET
+    from apps.roles.models import WebhookDelivery
+    from apps.platforms.models import WebhookSubscription
+
     for batch in batches:
         unsigned = {
             "schema_version": 1,
@@ -58,10 +61,19 @@ def record_authorization_change(*, platform_id, user_ids) -> list[dict]:
         canonical = json.dumps(unsigned, separators=(",", ":"), sort_keys=True).encode("utf-8")
         signature = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest() if secret else ""
         event = {**unsigned, "signature": signature}
-        AuthorizationInvalidationOutbox.objects.create(
+        outbox = AuthorizationInvalidationOutbox.objects.create(
             operation_id=event["operation_id"],
-            event_payload=event,
+            event_payload=unsigned,
+            platform_id=platform_id,
             next_attempt_at=timezone.now(),
         )
+        subscriptions = WebhookSubscription.objects.filter(platform_id=platform_id, is_active=True)
+        deliveries = [
+            WebhookDelivery(event=outbox, subscription=subscription, next_attempt_at=timezone.now())
+            for subscription in subscriptions
+        ]
+        WebhookDelivery.objects.bulk_create(deliveries)
+        if not deliveries:
+            AuthorizationInvalidationOutbox.objects.filter(pk=outbox.pk).update(delivered_at=timezone.now())
         events.append(event)
     return events

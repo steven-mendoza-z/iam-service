@@ -74,3 +74,18 @@ class PlatformCredential(models.Model):
             and self.revoked_at is None
             and (self.expires_at is None or self.expires_at > now)
         )
+
+
+class WebhookSubscription(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    platform = models.ForeignKey(Platform, on_delete=models.PROTECT, related_name="webhooks")
+    url = models.URLField(max_length=2048)
+    encrypted_secret = models.TextField()
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_webhook_subscriptions"
+        ordering = ["created_at"]
+        constraints = [models.UniqueConstraint(fields=["platform", "url"], name="uq_iam_webhook_platform_url")]

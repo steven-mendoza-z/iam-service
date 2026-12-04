@@ -9,6 +9,8 @@ DEFAULT_SCOPES = [
     "platform:users:read",
     "platform:users:write",
     "platform:credentials:rotate",
+    "platform:webhooks:read",
+    "platform:webhooks:write",
 ]
 
 

@@ -851,6 +851,72 @@ paths:
                   scopes: { type: array, items: { type: string } }
                   expires_at: { type: [string, 'null'], format: date-time }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /platform/webhooks:
+    get:
+      tags: [Platform administration]
+      operationId: listPlatformWebhooks
+      security: [{ platformBearer: [] }]
+      description: Requiere platform:webhooks:read.
+      responses:
+        '200': { description: Suscripciones webhook de la plataforma autenticada }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Platform administration]
+      operationId: createPlatformWebhook
+      security: [{ platformBearer: [] }]
+      description: Requiere platform:webhooks:write. Solo acepta HTTPS público. El secreto se muestra una vez.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, format: uri, maxLength: 2048 }
+      responses:
+        '201': { description: Webhook creado; respuesta incluye el secreto inicial }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /platform/webhooks/{webhook_id}:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [Platform administration]
+      operationId: updatePlatformWebhook
+      security: [{ platformBearer: [] }]
+      description: Requiere platform:webhooks:write; solo permite cambiar is_active.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [is_active]
+              properties:
+                is_active: { type: boolean }
+      responses:
+        '200': { description: Estado actualizado }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Platform administration]
+      operationId: rotatePlatformWebhookSecret
+      security: [{ platformBearer: [] }]
+      description: Requiere platform:webhooks:write. El secreto nuevo se muestra una vez.
+      responses:
+        '200': { description: Secreto rotado }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Platform administration]
+      operationId: disablePlatformWebhook
+      security: [{ platformBearer: [] }]
+      description: Requiere platform:webhooks:write; desactiva la suscripción sin borrar su historial.
+      responses:
+        '204': { description: Webhook desactivado }
+        '404': { $ref: '#/components/responses/NotFound' }
   /platform/credentials/{credential_id}:
     delete:
       tags: [Credentials]

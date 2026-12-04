@@ -35,27 +35,32 @@ Un endpoint de IAM devuelve `authz_invalidations`, una lista de eventos incluso 
 
 Las APIs directas de escritura de roles/asignaciones no aceptan llamadas sin HMAC. No expongas un endpoint administrativo alternativo que pueda completar cambios sin ese protocolo.
 
-## Outbox y recuperación
+## Webhooks de invalidación y recuperación
 
-`AuthorizationInvalidationOutbox` se crea en la misma transacción que contadores y asignaciones. El servicio `authz-outbox-worker` reintenta eventos hasta que todos los Gateway URL configurados devuelvan 2xx. Cada evento usa el mismo `operation_id` para permitir reintentos idempotentes. El cuerpo JSON exacto se firma en transporte así:
+Cada plataforma registra destinos independientes en `POST /api/v1/platform/webhooks`; la colección requiere `platform:webhooks:read` y su escritura requiere `platform:webhooks:write`. El alta devuelve un secreto aleatorio una sola vez. El secreto se cifra en la base de datos con `IAM_OAUTH_ENCRYPTION_KEY`; se puede rotar con `POST /api/v1/platform/webhooks/{id}` y desactivar con `PATCH {"is_active": false}`. Una URL solo acepta HTTPS público, sin credenciales, query ni fragmento; no se siguen redirecciones.
+
+`AuthorizationInvalidationOutbox` y las filas `WebhookDelivery` se crean en la misma transacción que la mutación. Cada entrega queda ligada a una suscripción de la misma plataforma; reintentos e historial se registran por destino. Las plataformas sin suscripciones no generan entregas externas. Cada evento usa el mismo `operation_id` como identificador idempotente. El cuerpo JSON se firma con el secreto de esa suscripción:
 
 ```text
 X-IAM-Timestamp: <epoch-seconds>
-X-IAM-Signature: sha256=<hex-HMAC-SHA256(secret, timestamp + "." + raw_body)>
+X-IAM-Event: authorization.invalidated
+X-IAM-Event-Id: <operation_id>
+X-IAM-Timestamp: <epoch-seconds>
+X-IAM-Signature: sha256=<hex-HMAC-SHA256(webhook_secret, timestamp + "." + raw_body)>
 ```
 
-El endpoint es `POST /internal/authz/events`. Una instancia de Gateway conectada al Redis compartido sirve para todos los Gateway de ese registro; se pueden configurar varias URLs para alta disponibilidad. Los eventos entregados quedan almacenados como historial durable.
+El receptor debe validar la firma en tiempo constante, rechazar timestamps fuera de una ventana corta y deduplicar por `X-IAM-Event-Id`. Los webhooks son al menos una vez; el consumidor debe ser idempotente. La respuesta síncrona `authz_invalidations` se mantiene para que el Gateway aplique la invalidación antes de responder la mutación.
 
 Tras reiniciar, restaurar o cambiar el primario Redis, ejecuta:
 
 ```sh
-docker compose -f docker-compose.production.yml exec web python manage.py reconcile_gateway_authz
+docker compose -f docker-compose.production.yml exec web python manage.py reconcile_gateway_authz --platform <slug>
 ```
 
-El comando reconstruye el registro con las filas vigentes de `AuthorizationVersion` y marca readiness solo al confirmar la snapshot firmada en los Gateway configurados. El dispatcher sigue procesando eventos concurrentes; la comparación por máximo impide bajar una versión.
+El comando envía una snapshot `authorization.snapshot` con las versiones vigentes solo a los webhooks activos de esa plataforma. El receptor debe aplicar cada versión por máximo para impedir que una entrega atrasada la reduzca.
 
 ## Configuración
 
-En `.env.production` define `IAM_GATEWAY_EVENT_URLS` como lista separada por comas de URLs HTTPS que terminen en `/internal/authz/events`, `IAM_GATEWAY_EVENT_SECRET_FILE` como ruta de un secreto aleatorio de al menos 32 caracteres y, opcionalmente, `IAM_GATEWAY_EVENT_TIMEOUT_SECONDS`. Monta el archivo de secreto en los servicios `web` y `authz-outbox-worker`.
+No hay destinos webhook globales en `.env.production`; se gestionan por plataforma mediante la API. `IAM_GATEWAY_EVENT_SECRET_FILE` sigue protegiendo las mutaciones entrantes firmadas por el Gateway. `IAM_GATEWAY_EVENT_TIMEOUT_SECONDS` configura el timeout de entrega. IAM y sus consumidores deben tener salida de red HTTPS hacia los destinos registrados. Conserva `IAM_OAUTH_ENCRYPTION_KEY`: perder o cambiar esta clave sin migrar los valores cifrados impide descifrar los secretos de webhook y credenciales OAuth existentes.
 
 La migración `roles.0004_authorization_version_outbox` crea los contadores, el outbox y el registro idempotente. En producción se aplica con el proceso normal de migraciones antes de habilitar las rutas protegidas. Los JWT previamente emitidos no tienen `authz_version`; los consumidores los rechazan y el cliente debe renovarlos contra IAM.

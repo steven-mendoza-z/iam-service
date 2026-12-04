@@ -89,6 +89,8 @@ IDs UUID. Fechas en UTC. `created_at` y `updated_at` donde aplique. Estados susp
 |---|---|---|
 | `Platform` | `id`, `slug`, `name`, `status`, `settings` versionados | `slug` único; configuración de una plataforma nunca se hereda de otra. |
 | `PlatformCredential` | `platform_id`, `credential_id` público, `secret_hash`, scopes, `expires_at`, `revoked_at`, `last_used_at` | `credential_id` único; almacenar solo hash del secreto, permitir solapamiento de credenciales durante rotación. |
+| `WebhookSubscription` / `WebhookDelivery` | Destino HTTPS y secreto cifrado por plataforma; estado de cada evento y reintento por destino | No compartir destinos ni secretos entre plataformas; validación HTTPS y bloqueo de redes privadas; el secreto se muestra al crear o rotar. |
+| `AuthorizationInvalidationOutbox` | `platform_id`, `operation_id`, payload de invalidación | Evento durable asociado a plataforma; cada suscripción activa recibe una entrega individual. |
 | `PlatformUser` | `platform_id`, email original, `normalized_email`, password hash nullable, email verified, status | Unique `(platform_id, normalized_email)`. Login de contraseña solo si activa y email verificado. |
 | `ExternalIdentity` | `platform_id`, `user_id`, provider, `provider_subject`, email observado, verified timestamp | Unique `(platform_id, provider, provider_subject)`; FK user debe pertenecer a misma plataforma. |
 | `Tenant` | `platform_id`, slug, name, status, created_by | Unique `(platform_id, slug)`; tenant tiene una sola plataforma. |

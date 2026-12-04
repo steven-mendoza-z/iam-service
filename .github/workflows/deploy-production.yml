@@ -1,6 +1,9 @@
 name: Deploy production
 
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -35,54 +38,107 @@ jobs:
           DJANGO_SETTINGS_MODULE: config.settings.test
         run: python manage.py makemigrations --check --dry-run
 
+  host_key:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: Production
+    outputs:
+      host: ${{ steps.config.outputs.host }}
+      username: ${{ steps.config.outputs.username }}
+      port: ${{ steps.config.outputs.port }}
+      email: ${{ steps.config.outputs.email }}
+      fingerprint: ${{ steps.config.outputs.fingerprint }}
+    steps:
+      - name: Resolve deployment settings and derive SSH host fingerprint
+        id: config
+        shell: bash
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
+          DEPLOY_LETSENCRYPT_EMAIL: ${{ vars.DEPLOY_LETSENCRYPT_EMAIL }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          test -n "$DEPLOY_HOST"
+          test -n "$DEPLOY_USER"
+          test -n "$DEPLOY_SSH_PORT"
+          test -n "$DEPLOY_LETSENCRYPT_EMAIL"
+          test -n "$DEPLOY_SSH_KNOWN_HOSTS"
+          [[ "$DEPLOY_SSH_PORT" =~ ^[0-9]+$ ]]
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z0-9_-]+$ ]]
+          [[ "$DEPLOY_LETSENCRYPT_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]
+
+          key_file="$RUNNER_TEMP/iam-deploy-host-key.pub"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" \
+            | awk 'NF >= 3 && $1 !~ /^#/ { print $2, $3 }' > "$key_file"
+          key_count="$(wc -l < "$key_file" | tr -d ' ')"
+          if [[ "$key_count" != 1 ]]; then
+            echo "DEPLOY_SSH_KNOWN_HOSTS must contain exactly one server host-key entry." >&2
+            exit 1
+          fi
+
+          fingerprint="$(ssh-keygen -lf "$key_file" -E sha256 | awk 'NR == 1 { print $2 }')"
+          [[ "$fingerprint" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
+          {
+            printf 'host=%s\n' "$DEPLOY_HOST"
+            printf 'username=%s\n' "$DEPLOY_USER"
+            printf 'port=%s\n' "$DEPLOY_SSH_PORT"
+            printf 'email=%s\n' "$DEPLOY_LETSENCRYPT_EMAIL"
+            printf 'fingerprint=%s\n' "$fingerprint"
+          } >> "$GITHUB_OUTPUT"
+
   proxy:
     if: github.ref == 'refs/heads/main'
-    needs: quality
+    needs: [quality, host_key]
     uses: steven-mendoza-z/nginx-server/.github/workflows/deploy.yml@main
     with:
-      host: ${{ vars.DEPLOY_HOST }}
-      username: ${{ vars.DEPLOY_USER }}
-      port: ${{ fromJSON(vars.DEPLOY_PORT) }}
-      email: ${{ vars.LETSENCRYPT_EMAIL }}
+      host: ${{ needs.host_key.outputs.host }}
+      username: ${{ needs.host_key.outputs.username }}
+      port: ${{ fromJSON(needs.host_key.outputs.port) }}
+      email: ${{ needs.host_key.outputs.email }}
+      deployment_environment: Production
       version: latest
       install_path: nginx-infra
       network_name: nginx-proxy-net
     secrets:
-      ssh_private_key: ${{ secrets.DEPLOY_SSH_KEY }}
-      ssh_host_fingerprint: ${{ vars.SSH_HOST_FINGERPRINT }}
+      ssh_private_key: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+      ssh_host_fingerprint: ${{ needs.host_key.outputs.fingerprint }}
 
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: [quality, proxy]
     runs-on: ubuntu-latest
     environment:
-      name: production
+      name: Production
     steps:
       - name: Configure SSH
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           test -n "$DEPLOY_HOST"
           test -n "$DEPLOY_USER"
-          test -n "$DEPLOY_PORT"
-          test -n "$DEPLOY_KNOWN_HOSTS"
-          test -n "$DEPLOY_SSH_KEY"
+          test -n "$DEPLOY_SSH_PORT"
+          test -n "$DEPLOY_SSH_KNOWN_HOSTS"
+          test -n "$DEPLOY_SSH_PRIVATE_KEY"
           install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/iam_deploy_key"
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" > "$HOME/.ssh/iam_deploy_key"
           chmod 600 "$HOME/.ssh/iam_deploy_key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
 
       - name: Deploy on server
         env:
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
@@ -90,7 +146,7 @@ jobs:
           test -n "$DEPLOY_PATH"
           printf -v remote_command 'DEPLOY_PATH=%q DEPLOY_SHA=%q bash -s' "$DEPLOY_PATH" "$DEPLOY_SHA"
           ssh -i "$HOME/.ssh/iam_deploy_key" \
-            -p "$DEPLOY_PORT" \
+            -p "$DEPLOY_SSH_PORT" \
             -o BatchMode=yes \
             -o StrictHostKeyChecking=yes \
             "$DEPLOY_USER@$DEPLOY_HOST" "$remote_command" <<'REMOTE'

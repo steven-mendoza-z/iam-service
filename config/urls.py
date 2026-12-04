@@ -96,4 +96,6 @@ urlpatterns = [
         "api/v1/platform/credentials/<str:credential_id>",
         platform_views.PlatformCredentialDetailView.as_view(),
     ),
+    path("api/v1/platform/webhooks", platform_views.PlatformWebhookCollectionView.as_view()),
+    path("api/v1/platform/webhooks/<uuid:webhook_id>", platform_views.PlatformWebhookDetailView.as_view()),
 ]

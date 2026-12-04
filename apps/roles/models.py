@@ -153,6 +153,7 @@ class AuthorizationInvalidationOutbox(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     operation_id = models.UUIDField(unique=True, default=uuid.uuid4, editable=False)
     event_payload = models.JSONField()
+    platform = models.ForeignKey("platforms.Platform", null=True, blank=True, on_delete=models.PROTECT)
     attempts = models.PositiveIntegerField(default=0)
     next_attempt_at = models.DateTimeField()
     claimed_until = models.DateTimeField(null=True, blank=True)
@@ -168,6 +169,25 @@ class AuthorizationInvalidationOutbox(models.Model):
             models.Index(fields=["delivered_at", "next_attempt_at"], name="ix_iam_authz_outbox_due"),
             models.Index(fields=["claimed_until"], name="ix_iam_authz_outbox_claim"),
         ]
+
+
+class WebhookDelivery(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    event = models.ForeignKey(AuthorizationInvalidationOutbox, on_delete=models.CASCADE, related_name="deliveries")
+    subscription = models.ForeignKey("platforms.WebhookSubscription", on_delete=models.PROTECT, related_name="deliveries")
+    attempts = models.PositiveIntegerField(default=0)
+    next_attempt_at = models.DateTimeField()
+    claimed_until = models.DateTimeField(null=True, blank=True)
+    claim_token = models.UUIDField(null=True, blank=True)
+    delivered_at = models.DateTimeField(null=True, blank=True)
+    last_error_code = models.CharField(max_length=64, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "iam_webhook_deliveries"
+        constraints = [models.UniqueConstraint(fields=["event", "subscription"], name="uq_iam_webhook_delivery")]
+        indexes = [models.Index(fields=["delivered_at", "next_attempt_at"], name="ix_iam_webhook_delivery_due")]
 
 
 class AuthorizationMutationIdempotency(models.Model):

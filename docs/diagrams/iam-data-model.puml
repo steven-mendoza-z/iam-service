@@ -19,6 +19,26 @@ class PlatformCredential {
   expires_at: datetime
   revoked_at: datetime?
 }
+class WebhookSubscription {
+  id: UUID
+  url: HTTPS URL
+  encrypted_secret: text
+  is_active: bool
+}
+class AuthorizationInvalidationOutbox {
+  id: UUID
+  operation_id: UUID
+  platform_id: UUID?
+  event_payload: JSON
+  delivered_at: datetime?
+}
+class WebhookDelivery {
+  event_id: UUID
+  subscription_id: UUID
+  attempts: int
+  next_attempt_at: datetime
+  delivered_at: datetime?
+}
 class PlatformUser {
   id: UUID
   normalized_email: string
@@ -75,6 +95,10 @@ class EmailTemplate {
 class AuditEvent
 
 Platform "1" *-- "0..*" PlatformCredential
+Platform "1" *-- "0..*" WebhookSubscription
+Platform "1" -- "0..*" AuthorizationInvalidationOutbox
+AuthorizationInvalidationOutbox "1" *-- "0..*" WebhookDelivery
+WebhookSubscription "1" -- "0..*" WebhookDelivery
 Platform "1" *-- "0..*" PlatformUser
 Platform "1" *-- "0..*" Tenant
 Platform "1" *-- "0..*" Role
@@ -107,6 +131,11 @@ end note
 note right of PlatformCredential
 Only the secret hash is stored.
 The service credential is shown once.
+end note
+note right of WebhookSubscription
+Secret is encrypted at rest and shown
+only when created or rotated.
+Deliveries are isolated by platform.
 end note
 note bottom of Role
 tenant_id NULL = platform role;
