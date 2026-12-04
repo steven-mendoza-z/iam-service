@@ -10,8 +10,8 @@ from apps.accounts.models import PlatformUser
 from apps.audit.models import AuditEvent
 from apps.platforms.authentication import PlatformScopePermission
 from apps.roles.authentication import PlatformOrUserAuthentication
-from apps.roles.models import PlatformRoleAssignment, Role, TenantRoleAssignment, TenantRoleTemplate
 from apps.roles.authz import record_authorization_change
+from apps.roles.models import PlatformRoleAssignment, Role, TenantRoleAssignment, TenantRoleTemplate
 from apps.roles.permissions import GatewayMutationAPIView, GatewaySignedMutationPermission
 from apps.roles.serializers import (
     RoleAssignmentSerializer,
@@ -56,13 +56,18 @@ class RoleCollectionView(GatewayMutationAPIView):
                     object_id=str(role.pk),
                     request_id=request.request_id,
                 )
-                invalidations = record_authorization_change(platform_id=self.platform.pk, user_ids=[])
+                invalidations = record_authorization_change(
+                    platform_id=self.platform.pk, user_ids=[]
+                )
         except IntegrityError as exc:
             raise ValidationError(
                 {"code": "A role with this code already exists in the scope."}
             ) from exc
         return Response(
-            {**RoleSerializer(role, context={"platform": self.platform}).data, "authz_invalidations": invalidations},
+            {
+                **RoleSerializer(role, context={"platform": self.platform}).data,
+                "authz_invalidations": invalidations,
+            },
             status=status.HTTP_201_CREATED,
         )
 
@@ -101,7 +106,9 @@ class RoleDetailView(GatewayMutationAPIView):
             role = serializer.save()
             if {"permissions", "status"}.intersection(serializer.validated_data):
                 user_ids = set(
-                    PlatformRoleAssignment.objects.filter(role=role).values_list("user_id", flat=True)
+                    PlatformRoleAssignment.objects.filter(role=role).values_list(
+                        "user_id", flat=True
+                    )
                 )
                 user_ids.update(
                     TenantRoleAssignment.objects.filter(role=role).values_list(

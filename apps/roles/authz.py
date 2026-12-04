@@ -11,7 +11,6 @@ from django.utils import timezone
 
 from apps.roles.models import AuthorizationInvalidationOutbox, AuthorizationVersion
 
-
 EVENT_BATCH_SIZE = 5000
 
 
@@ -44,13 +43,16 @@ def record_authorization_change(*, platform_id, user_ids) -> list[dict]:
             }
         )
 
-    batches = [changes[index : index + EVENT_BATCH_SIZE] for index in range(0, len(changes), EVENT_BATCH_SIZE)]
+    batches = [
+        changes[index : index + EVENT_BATCH_SIZE]
+        for index in range(0, len(changes), EVENT_BATCH_SIZE)
+    ]
     if not batches:
         batches = [[]]
     events = []
     secret = settings.IAM_GATEWAY_EVENT_SECRET
-    from apps.roles.models import WebhookDelivery
     from apps.platforms.models import WebhookSubscription
+    from apps.roles.models import WebhookDelivery
 
     for batch in batches:
         unsigned = {
@@ -59,7 +61,11 @@ def record_authorization_change(*, platform_id, user_ids) -> list[dict]:
             "changes": batch,
         }
         canonical = json.dumps(unsigned, separators=(",", ":"), sort_keys=True).encode("utf-8")
-        signature = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest() if secret else ""
+        signature = (
+            hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+            if secret
+            else ""
+        )
         event = {**unsigned, "signature": signature}
         outbox = AuthorizationInvalidationOutbox.objects.create(
             operation_id=event["operation_id"],
@@ -74,6 +80,8 @@ def record_authorization_change(*, platform_id, user_ids) -> list[dict]:
         ]
         WebhookDelivery.objects.bulk_create(deliveries)
         if not deliveries:
-            AuthorizationInvalidationOutbox.objects.filter(pk=outbox.pk).update(delivered_at=timezone.now())
+            AuthorizationInvalidationOutbox.objects.filter(pk=outbox.pk).update(
+                delivered_at=timezone.now()
+            )
         events.append(event)
     return events

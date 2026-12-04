@@ -46,7 +46,9 @@ class Command(BaseCommand):
         while True:
             delivered, failed = self.dispatch_batch(options["batch_size"])
             if delivered or failed:
-                self.stdout.write(f"Delivered {delivered}; retry scheduled for {failed} webhook(s).")
+                self.stdout.write(
+                    f"Delivered {delivered}; retry scheduled for {failed} webhook(s)."
+                )
             if not options["loop"]:
                 return
             if not delivered and not failed:
@@ -69,21 +71,35 @@ class Command(BaseCommand):
         for row in rows:
             try:
                 if row.subscription.is_active:
-                    self._post_event(row.subscription.url, row.event.event_payload, row.subscription.encrypted_secret)
+                    self._post_event(
+                        row.subscription.url,
+                        row.event.event_payload,
+                        row.subscription.encrypted_secret,
+                    )
                 WebhookDelivery.objects.filter(pk=row.pk, claim_token=token).update(
-                    attempts=row.attempts + 1, delivered_at=timezone.now(), claimed_until=None,
-                    claim_token=None, last_error_code="", updated_at=timezone.now(),
+                    attempts=row.attempts + 1,
+                    delivered_at=timezone.now(),
+                    claimed_until=None,
+                    claim_token=None,
+                    last_error_code="",
+                    updated_at=timezone.now(),
                 )
                 delivered += 1
             except Exception as exc:
                 failed += 1
                 attempts = row.attempts + 1
                 WebhookDelivery.objects.filter(pk=row.pk, claim_token=token).update(
-                    attempts=attempts, next_attempt_at=timezone.now() + timedelta(seconds=min(3600, 2 ** min(attempts, 10))),
-                    claimed_until=None, claim_token=None,
-                    last_error_code=str(getattr(exc, "code", "delivery_failed"))[:64], updated_at=timezone.now(),
+                    attempts=attempts,
+                    next_attempt_at=timezone.now()
+                    + timedelta(seconds=min(3600, 2 ** min(attempts, 10))),
+                    claimed_until=None,
+                    claim_token=None,
+                    last_error_code=str(getattr(exc, "code", "delivery_failed"))[:64],
+                    updated_at=timezone.now(),
                 )
-                logger.warning("Webhook delivery pending id=%s error=%s", row.pk, type(exc).__name__)
+                logger.warning(
+                    "Webhook delivery pending id=%s error=%s", row.pk, type(exc).__name__
+                )
         # Mark legacy event-level status for observability and reconciliation.
         AuthorizationInvalidationOutbox.objects.filter(
             delivered_at__isnull=True, deliveries__isnull=False
@@ -93,30 +109,62 @@ class Command(BaseCommand):
     @staticmethod
     def _validate_destination(url: str) -> None:
         parts = urlsplit(url)
-        if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
-                or parts.query or parts.fragment):
+        if (
+            parts.scheme != "https"
+            or not parts.hostname
+            or parts.username
+            or parts.password
+            or parts.query
+            or parts.fragment
+        ):
             raise RuntimeError("invalid_webhook_url")
         try:
-            addresses = {item[4][0] for item in socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)}
-            if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+            addresses = {
+                item[4][0]
+                for item in socket.getaddrinfo(
+                    parts.hostname, parts.port or 443, type=socket.SOCK_STREAM
+                )
+            }
+            if not addresses or any(
+                not ipaddress.ip_address(address).is_global for address in addresses
+            ):
                 raise RuntimeError("webhook_destination_not_public")
         except socket.gaierror as exc:
             raise RuntimeError("webhook_dns_failed") from exc
 
     @classmethod
-    def _post_event(cls, url: str, event: dict, encrypted_secret: str, event_type: str = "authorization.invalidated") -> None:
+    def _post_event(
+        cls,
+        url: str,
+        event: dict,
+        encrypted_secret: str,
+        event_type: str = "authorization.invalidated",
+    ) -> None:
         cls._validate_destination(url)
-        secret = Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode("utf-8")).decrypt(encrypted_secret.encode("ascii"))
+        secret = Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode("utf-8")).decrypt(
+            encrypted_secret.encode("ascii")
+        )
         body = json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         timestamp = str(int(time.time()))
-        signature = hmac.new(secret, timestamp.encode("ascii") + b"." + body, hashlib.sha256).hexdigest()
-        request = urllib.request.Request(url, data=body, method="POST", headers={
-            "Content-Type": "application/json", "X-IAM-Event": event_type,
-            "X-IAM-Event-Id": event["operation_id"], "X-IAM-Timestamp": timestamp,
-            "X-IAM-Signature": f"sha256={signature}",
-        })
+        signature = hmac.new(
+            secret, timestamp.encode("ascii") + b"." + body, hashlib.sha256
+        ).hexdigest()
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-IAM-Event": event_type,
+                "X-IAM-Event-Id": event["operation_id"],
+                "X-IAM-Timestamp": timestamp,
+                "X-IAM-Signature": f"sha256={signature}",
+            },
+        )
         try:
-            with urllib.request.build_opener(_NoRedirect()).open(request, timeout=settings.IAM_GATEWAY_EVENT_TIMEOUT_SECONDS) as response:
+            with urllib.request.build_opener(_NoRedirect()).open(
+                request, timeout=settings.IAM_GATEWAY_EVENT_TIMEOUT_SECONDS
+            ) as response:
                 if not 200 <= response.status < 300:
                     raise RuntimeError(f"webhook_http_{response.status}")
         except urllib.error.HTTPError as exc:

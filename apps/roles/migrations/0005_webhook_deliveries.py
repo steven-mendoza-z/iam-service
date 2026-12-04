@@ -1,6 +1,5 @@
 import django.db.models.deletion
 from django.db import migrations, models
-import uuid
 
 
 class Migration(migrations.Migration):
@@ -12,12 +11,22 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="authorizationinvalidationoutbox",
             name="platform",
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to="platforms.platform"),
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                to="platforms.platform",
+            ),
         ),
         migrations.CreateModel(
             name="WebhookDelivery",
             fields=[
-                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
+                    ),
+                ),
                 ("attempts", models.PositiveIntegerField(default=0)),
                 ("next_attempt_at", models.DateTimeField()),
                 ("claimed_until", models.DateTimeField(blank=True, null=True)),
@@ -26,17 +35,35 @@ class Migration(migrations.Migration):
                 ("last_error_code", models.CharField(blank=True, max_length=64)),
                 ("created_at", models.DateTimeField(auto_now_add=True)),
                 ("updated_at", models.DateTimeField(auto_now=True)),
-                ("event", models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name="deliveries", to="roles.authorizationinvalidationoutbox")),
-                ("subscription", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name="deliveries", to="platforms.webhooksubscription")),
+                (
+                    "event",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="deliveries",
+                        to="roles.authorizationinvalidationoutbox",
+                    ),
+                ),
+                (
+                    "subscription",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="deliveries",
+                        to="platforms.webhooksubscription",
+                    ),
+                ),
             ],
             options={"db_table": "iam_webhook_deliveries"},
         ),
         migrations.AddConstraint(
             model_name="webhookdelivery",
-            constraint=models.UniqueConstraint(fields=("event", "subscription"), name="uq_iam_webhook_delivery"),
+            constraint=models.UniqueConstraint(
+                fields=("event", "subscription"), name="uq_iam_webhook_delivery"
+            ),
         ),
         migrations.AddIndex(
             model_name="webhookdelivery",
-            index=models.Index(fields=["delivered_at", "next_attempt_at"], name="ix_iam_webhook_delivery_due"),
+            index=models.Index(
+                fields=["delivered_at", "next_attempt_at"], name="ix_iam_webhook_delivery_due"
+            ),
         ),
     ]

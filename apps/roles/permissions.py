@@ -48,27 +48,31 @@ class GatewaySignedMutationPermission(BasePermission):
         if not secret or abs(int(time.time()) - issued_at) > 60:
             return False
         signed_message = (
-            f"{timestamp}\n{request.method.upper()}\n{request.get_full_path()}\n{request.headers.get('Idempotency-Key', '')}\n".encode("utf-8")
-            + request.body
+            f"{timestamp}\n"
+            f"{request.method.upper()}\n"
+            f"{request.get_full_path()}\n"
+            f"{request.headers.get('Idempotency-Key', '')}\n"
+        ).encode() + request.body
+        expected = (
+            "sha256=" + hmac.new(secret.encode("utf-8"), signed_message, hashlib.sha256).hexdigest()
         )
-        expected = "sha256=" + hmac.new(secret.encode("utf-8"), signed_message, hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, signature):
             return False
 
         idempotency_key = request.headers.get("Idempotency-Key", "")
         if not re.fullmatch(r"[A-Za-z0-9._:-]{16,128}", idempotency_key):
-            raise ValidationError({"Idempotency-Key": "Provide a 16-128 character idempotency key."})
+            raise ValidationError(
+                {"Idempotency-Key": "Provide a 16-128 character idempotency key."}
+            )
         platform = getattr(request.auth, "platform", None)
         platform_id = getattr(platform, "pk", None) or getattr(request.user, "platform_id", None)
         actor_key = str(
-            getattr(request.auth, "credential_id", None)
-            or getattr(request.user, "pk", None)
-            or ""
+            getattr(request.auth, "credential_id", None) or getattr(request.user, "pk", None) or ""
         )
         if not platform_id or not actor_key:
             return False
         fingerprint = hashlib.sha256(
-            f"{request.method.upper()}\n{request.get_full_path()}\n".encode("utf-8") + request.body
+            f"{request.method.upper()}\n{request.get_full_path()}\n".encode() + request.body
         ).hexdigest()
 
         from apps.roles.models import AuthorizationMutationIdempotency
@@ -78,10 +82,14 @@ class GatewaySignedMutationPermission(BasePermission):
             "actor_key": actor_key,
             "idempotency_key": idempotency_key,
         }
-        existing = AuthorizationMutationIdempotency.objects.select_for_update().filter(**lookup).first()
+        existing = (
+            AuthorizationMutationIdempotency.objects.select_for_update().filter(**lookup).first()
+        )
         if existing:
             if not hmac.compare_digest(existing.request_fingerprint, fingerprint):
-                raise _IdempotencyConflict("This Idempotency-Key was already used for a different request.")
+                raise _IdempotencyConflict(
+                    "This Idempotency-Key was already used for a different request."
+                )
             if existing.response_body is None or existing.response_status is None:
                 raise _IdempotencyInProgress()
             request._gateway_idempotency_record = existing
@@ -95,9 +103,11 @@ class GatewaySignedMutationPermission(BasePermission):
         except IntegrityError:
             existing = AuthorizationMutationIdempotency.objects.select_for_update().get(**lookup)
             if not hmac.compare_digest(existing.request_fingerprint, fingerprint):
-                raise _IdempotencyConflict("This Idempotency-Key was already used for a different request.")
+                raise _IdempotencyConflict(
+                    "This Idempotency-Key was already used for a different request."
+                ) from None
             if existing.response_body is None or existing.response_status is None:
-                raise _IdempotencyInProgress()
+                raise _IdempotencyInProgress() from None
             request._gateway_idempotency_record = existing
             return True
         request._gateway_idempotency_record = record
@@ -106,6 +116,7 @@ class GatewaySignedMutationPermission(BasePermission):
 
 class GatewayMutationMixin:
     """Wrap signed IAM mutations and their cached response in the DB transaction."""
+
     def dispatch(self, request, *args, **kwargs):
         with transaction.atomic():
             response = super().dispatch(request, *args, **kwargs)

@@ -88,4 +88,6 @@ class WebhookSubscription(models.Model):
     class Meta:
         db_table = "iam_webhook_subscriptions"
         ordering = ["created_at"]
-        constraints = [models.UniqueConstraint(fields=["platform", "url"], name="uq_iam_webhook_platform_url")]
+        constraints = [
+            models.UniqueConstraint(fields=["platform", "url"], name="uq_iam_webhook_platform_url")
+        ]

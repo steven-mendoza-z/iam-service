@@ -1,6 +1,7 @@
 """Production-safe settings with mandatory external secrets and HTTPS."""
 
 import os
+
 from .base import *  # noqa: F403
 
 DEBUG = False

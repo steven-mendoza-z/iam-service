@@ -4,13 +4,12 @@ import uuid
 from functools import lru_cache
 from pathlib import Path
 
-from django.db import transaction
+import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
-import jwt
 
 
 def _b64url(value: int) -> str:
@@ -67,8 +66,8 @@ def _load_keys() -> tuple[str, dict[str, object], dict[str, object]]:
 @transaction.atomic
 def encode_access_token(*, session, now) -> str:
     active_kid, private_key, _ = _load_keys()
-    from apps.roles.services import authorities_for_session
     from apps.roles.models import AuthorizationVersion
+    from apps.roles.services import authorities_for_session
 
     version_row, _ = AuthorizationVersion.objects.get_or_create(
         platform_id=session.platform_id,

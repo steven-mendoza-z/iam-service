@@ -18,7 +18,6 @@ from apps.common.exceptions import Conflict
 from apps.common.pagination import DefaultCursorPagination
 from apps.platforms.authentication import PlatformScopePermission
 from apps.platforms.models import Platform, PlatformCredential, WebhookSubscription
-from apps.platforms.webhooks import validate_webhook_url
 from apps.platforms.serializers import (
     MembershipSerializer,
     PlatformSettingsSerializer,
@@ -26,6 +25,7 @@ from apps.platforms.serializers import (
     TenantSerializer,
 )
 from apps.platforms.services import record_platform_event
+from apps.platforms.webhooks import validate_webhook_url
 from apps.roles.authz import record_authorization_change
 from apps.roles.permissions import GatewayMutationMixin, GatewaySignedMutationPermission
 from apps.tenants.models import Membership, Tenant
@@ -249,7 +249,9 @@ class MembershipDetailView(GatewayMutationMixin, PlatformAdminView):
                 tenant=membership.tenant,
                 details={"tenant_id": str(membership.tenant_id), "status": membership.status},
             )
-        return Response({**MembershipSerializer(membership).data, "authz_invalidations": invalidations})
+        return Response(
+            {**MembershipSerializer(membership).data, "authz_invalidations": invalidations}
+        )
 
 
 class PlatformSettingsView(PlatformAdminView):
@@ -388,9 +390,16 @@ class PlatformWebhookCollectionView(PlatformAdminView):
     scope_by_method = {"GET": "platform:webhooks:read", "POST": "platform:webhooks:write"}
 
     def get(self, request):
-        data = [{"id": str(item.id), "url": item.url, "is_active": item.is_active,
-                 "created_at": item.created_at, "updated_at": item.updated_at}
-                for item in self.platform.webhooks.all()]
+        data = [
+            {
+                "id": str(item.id),
+                "url": item.url,
+                "is_active": item.is_active,
+                "created_at": item.created_at,
+                "updated_at": item.updated_at,
+            }
+            for item in self.platform.webhooks.all()
+        ]
         return Response(data)
 
     def post(self, request):
@@ -402,43 +411,83 @@ class PlatformWebhookCollectionView(PlatformAdminView):
         except ValueError as exc:
             raise ValidationError({"url": str(exc)}) from exc
         secret = secrets.token_urlsafe(32)
-        encrypted = Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode()).encrypt(secret.encode()).decode()
+        encrypted = (
+            Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode()).encrypt(secret.encode()).decode()
+        )
         try:
-            subscription = WebhookSubscription.objects.create(platform=self.platform, url=url, encrypted_secret=encrypted)
+            subscription = WebhookSubscription.objects.create(
+                platform=self.platform, url=url, encrypted_secret=encrypted
+            )
         except IntegrityError as exc:
             raise Conflict({"url": "This webhook URL already exists for the platform."}) from exc
-        record_platform_event(request=request, action="platform.webhook.created", object_type="webhook", object_id=subscription.pk)
-        return Response({"id": str(subscription.id), "url": subscription.url, "is_active": subscription.is_active,
-                         "secret": secret, "created_at": subscription.created_at}, status=status.HTTP_201_CREATED)
+        record_platform_event(
+            request=request,
+            action="platform.webhook.created",
+            object_type="webhook",
+            object_id=subscription.pk,
+        )
+        return Response(
+            {
+                "id": str(subscription.id),
+                "url": subscription.url,
+                "is_active": subscription.is_active,
+                "secret": secret,
+                "created_at": subscription.created_at,
+            },
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class PlatformWebhookDetailView(PlatformAdminView):
-    scope_by_method = {"PATCH": "platform:webhooks:write", "DELETE": "platform:webhooks:write", "POST": "platform:webhooks:write"}
+    scope_by_method = {
+        "PATCH": "platform:webhooks:write",
+        "DELETE": "platform:webhooks:write",
+        "POST": "platform:webhooks:write",
+    }
 
     def get_webhook(self, webhook_id):
         return get_object_or_404(WebhookSubscription, pk=webhook_id, platform=self.platform)
 
     def patch(self, request, webhook_id):
         webhook = self.get_webhook(webhook_id)
-        if not isinstance(request.data.get("is_active"), bool) or set(request.data) != {"is_active"}:
+        if not isinstance(request.data.get("is_active"), bool) or set(request.data) != {
+            "is_active"
+        }:
             raise ValidationError({"is_active": "Provide only a boolean is_active value."})
         webhook.is_active = request.data["is_active"]
         webhook.save(update_fields=["is_active", "updated_at"])
-        record_platform_event(request=request, action="platform.webhook.updated", object_type="webhook", object_id=webhook.pk,
-                              details={"is_active": webhook.is_active})
+        record_platform_event(
+            request=request,
+            action="platform.webhook.updated",
+            object_type="webhook",
+            object_id=webhook.pk,
+            details={"is_active": webhook.is_active},
+        )
         return Response({"id": str(webhook.id), "url": webhook.url, "is_active": webhook.is_active})
 
     def post(self, request, webhook_id):
         webhook = self.get_webhook(webhook_id)
         secret = secrets.token_urlsafe(32)
-        webhook.encrypted_secret = Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode()).encrypt(secret.encode()).decode()
+        webhook.encrypted_secret = (
+            Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode()).encrypt(secret.encode()).decode()
+        )
         webhook.save(update_fields=["encrypted_secret", "updated_at"])
-        record_platform_event(request=request, action="platform.webhook.secret_rotated", object_type="webhook", object_id=webhook.pk)
+        record_platform_event(
+            request=request,
+            action="platform.webhook.secret_rotated",
+            object_type="webhook",
+            object_id=webhook.pk,
+        )
         return Response({"id": str(webhook.id), "secret": secret})
 
     def delete(self, request, webhook_id):
         webhook = self.get_webhook(webhook_id)
         webhook.is_active = False
         webhook.save(update_fields=["is_active", "updated_at"])
-        record_platform_event(request=request, action="platform.webhook.disabled", object_type="webhook", object_id=webhook.pk)
+        record_platform_event(
+            request=request,
+            action="platform.webhook.disabled",
+            object_type="webhook",
+            object_id=webhook.pk,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
