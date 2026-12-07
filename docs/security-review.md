@@ -23,7 +23,7 @@ El contrato MVP requiere un backend/BFF que custodie la service credential y el 
 
 ## Configuración de transporte
 
-Producción redirige HTTP a HTTPS y solo confía en `X-Forwarded-Proto` porque Compose publica el web en `127.0.0.1:8000`, detrás del proxy del host. `ALLOWED_HOSTS` es obligatorio. HSTS usa un año por defecto en la configuración de producción; no se activa `includeSubDomains` ni `preload`. El proxy debe entregar TLS válido antes de exponer el dominio.
+El Gateway recibe el tráfico HTTPS público y accede a IAM por la red privada `APP_BACKEND_NETWORK`; Compose no publica puertos del host. `ALLOWED_HOSTS` es obligatorio y debe incluir el hostname público del issuer y el nombre interno `iam` usado por el Gateway. HSTS usa un año por defecto en la configuración de producción; no se activa `includeSubDomains` ni `preload`. El Gateway debe entregar TLS válido antes de exponer el dominio.
 
 ## Pendientes operativos de aceptación
 

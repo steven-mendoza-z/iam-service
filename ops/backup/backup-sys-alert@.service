@@ -1,0 +1,13 @@
+[Unit]
+Description=Send a backup-sys timer failure alert for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=iam-deploy
+Group=docker
+ExecStart=/usr/local/libexec/backup-sys-alert %i
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict

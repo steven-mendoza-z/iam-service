@@ -1,0 +1,13 @@
+version: 1
+repository: steven-mendoza-z/iam-service
+environments:
+  production:
+    github_environment: Production
+    targets:
+      iam:
+        project: iam-service
+        config_path: /etc/iam-service/backup-sys.env
+    operations:
+      scheduled: [iam]
+      manual: all
+      pre-deploy: [iam]

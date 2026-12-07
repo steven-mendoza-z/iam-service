@@ -1,0 +1,26 @@
+name: Manual IAM service backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      selection:
+        description: Service IDs to back up, comma-separated, or all configured services
+        required: true
+        default: all
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iam-production-backup-manual
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    uses: steven-mendoza-z/purpleblue-services/.github/workflows/backup.yml@main
+    with:
+      manifest_path: purpleblue/backup-targets.yml
+      environment_id: production
+      operation: manual
+      selection: ${{ inputs.selection }}

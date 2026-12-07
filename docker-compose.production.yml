@@ -17,6 +17,7 @@ services:
     networks: [iam_internal]
 
   web:
+    image: purpleblue/iam-service:${IAM_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -49,10 +50,6 @@ services:
       DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
       SECURE_HSTS_SECONDS: ${SECURE_HSTS_SECONDS:-31536000}
       IAM_JWT_PUBLIC_KEYS_DIR: /run/iam-jwt-public
-      VIRTUAL_HOST: ${IAM_PUBLIC_HOST:?set IAM_PUBLIC_HOST}
-      LETSENCRYPT_HOST: ${IAM_PUBLIC_HOST:?set IAM_PUBLIC_HOST}
-      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:?set LETSENCRYPT_EMAIL}
-      VIRTUAL_PORT: "8000"
     secrets: &iam-runtime-secrets
       - postgres_password
       - django_secret_key
@@ -67,8 +64,6 @@ services:
       db:
         condition: service_healthy
     expose: ["8000"]
-    ports:
-      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
       interval: 30s
@@ -79,9 +74,11 @@ services:
     networks:
       iam_internal: {}
       iam_egress: {}
-      iam_proxy: {}
+      backend:
+        aliases: [iam]
 
   authz-outbox-worker:
+    image: purpleblue/iam-service:${IAM_IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
@@ -118,6 +115,6 @@ networks:
   iam_internal:
     internal: true
   iam_egress:
-  iam_proxy:
+  backend:
     external: true
-    name: ${NGINX_PROXY_NETWORK:-nginx-proxy-net}
+    name: ${APP_BACKEND_NETWORK:?set APP_BACKEND_NETWORK}

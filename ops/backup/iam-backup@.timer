@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily IAM database backup for instance %i
+OnFailure=backup-sys-alert@iam-backup-%i.service
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 UTC
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

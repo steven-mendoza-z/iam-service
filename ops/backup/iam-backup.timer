@@ -1,5 +1,6 @@
 [Unit]
 Description=Run IAM database backup daily
+OnFailure=backup-sys-alert@iam-backup-main.service
 
 [Timer]
 OnCalendar=*-*-* 02:15:00 UTC

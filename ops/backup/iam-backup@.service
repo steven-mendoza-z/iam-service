@@ -1,0 +1,16 @@
+[Unit]
+Description=IAM PostgreSQL backup for instance %i via backup-sys
+After=docker.service
+Requires=docker.service
+OnFailure=backup-sys-alert@iam-backup-%i.service
+
+[Service]
+Type=oneshot
+User=iam-deploy
+Group=docker
+EnvironmentFile=/etc/purpleblue/iam/%i/backup-sys.env
+ExecStart=/usr/local/bin/backup-sys backup --frequency daily
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/purpleblue-iam/%i

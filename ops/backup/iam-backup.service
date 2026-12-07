@@ -2,6 +2,7 @@
 Description=IAM PostgreSQL backup via backup-sys
 After=docker.service
 Requires=docker.service
+OnFailure=backup-sys-alert@iam-backup-main.service
 
 [Service]
 Type=oneshot
