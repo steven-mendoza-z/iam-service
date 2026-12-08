@@ -1,0 +1,6 @@
+apiVersion: v2
+name: purpleblue-postgresql
+description: Single-primary PostgreSQL with persistent volume for a Purpleblue service
+type: application
+version: 0.1.0
+appVersion: "17.12"

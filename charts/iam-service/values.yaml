@@ -1,0 +1,64 @@
+replicaCount: 2
+image:
+  repository: ghcr.io/steven-mendoza-z/iam-service
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+service:
+  port: 8000
+runtime:
+  DJANGO_SETTINGS_MODULE: config.settings.production
+  DJANGO_ALLOWED_HOSTS: iam,iam-service
+  POSTGRES_DB: iam_service
+  POSTGRES_USER: iam_service
+  IAM_JWT_ISSUER: https://iam.example.invalid
+  IAM_JWT_ACTIVE_KID: iam-current
+  IAM_GOOGLE_CLIENT_ID: ""
+  IAM_GOOGLE_CALLBACK_URL: https://iam.example.invalid/api/v1/auth/google/callback
+  EMAIL_HOST: smtp.resend.com
+  EMAIL_PORT: "587"
+  EMAIL_HOST_USER: resend
+  EMAIL_USE_TLS: "true"
+  EMAIL_USE_SSL: "false"
+  EMAIL_TIMEOUT: "8"
+  DEFAULT_FROM_EMAIL: no-reply@example.invalid
+  SECURE_HSTS_SECONDS: "31536000"
+  IAM_GATEWAY_EVENT_TIMEOUT_SECONDS: "5"
+  DJANGO_CSRF_TRUSTED_ORIGINS: ""
+secrets:
+  existingSecret: iam-runtime-secrets
+  keys:
+    postgresPassword: postgres_password
+    djangoSecretKey: django_secret_key
+    jwtPrivateKey: iam_jwt_private_key
+    oauthEncryptionKey: iam_oauth_encryption_key
+    smtpPassword: iam_smtp_password
+    googleClientSecret: iam_google_client_secret
+    gatewayEventSecret: iam_gateway_event_secret
+jwtPublicKeys: {}
+worker:
+  enabled: true
+  replicaCount: 1
+migrations:
+  enabled: true
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  lockClaim: backup-iam-locks
+  lockFile: /locks/backup.lock
+placement:
+  mode: spread
+  minDomains: 2
+  nodeSelector: {}
+  tolerations: []
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+postgresql:
+  host: postgresql
+  port: 5432

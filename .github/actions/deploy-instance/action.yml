@@ -311,7 +311,11 @@ runs:
         set -a
         . "$CONFIG_DIR/backup-sys.env"
         set +a
-        flock --wait 3600 "$BACKUP_LOCK_FILE" "${compose[@]}" run --rm web python manage.py migrate --noinput
+        if [[ -x /usr/local/bin/backup-sys-with-lock ]]; then
+          sudo -n /usr/local/bin/backup-sys-with-lock iam-service production -- "${compose[@]}" run --rm web python manage.py migrate --noinput
+        else
+          flock --wait 3600 "$BACKUP_LOCK_FILE" "${compose[@]}" run --rm web python manage.py migrate --noinput
+        fi
         "${compose[@]}" up -d web authz-outbox-worker
         for attempt in {1..30}; do
           if "${compose[@]}" exec -T web python -c 'from urllib.request import urlopen; urlopen("http://127.0.0.1:8000/health/ready", timeout=3)'; then

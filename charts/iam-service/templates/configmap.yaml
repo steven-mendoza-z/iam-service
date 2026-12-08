@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "iam-service.fullname" . }}-jwt-public
+{{- if .Values.jwtPublicKeys }}
+data:
+  {{- range $key, $value := .Values.jwtPublicKeys }}
+  {{ $key }}.pem: |
+    {{- $value | nindent 4 }}
+  {{- end }}
+{{- else }}
+data: {}
+{{- end }}

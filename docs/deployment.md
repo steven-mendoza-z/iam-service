@@ -63,6 +63,8 @@ sudo systemctl enable --now iam-backup.timer
 
 Para una copia de una instancia de plataforma, instala también las unidades de instancia. Tanto el servicio como el timer tienen `OnFailure`; si falla el trabajo programado o el propio timer, el notificador lee la URL HTTPS desde el `backup-sys.env` protegido y no la incluye en la alerta.
 
+En los despliegues coordinados por `purpleblue-deploy`, backup-sys instala `/usr/local/bin/backup-sys-with-lock`. La action de IAM usa ese helper para mantener las migraciones mutuamente excluyentes con backups del mismo proyecto/ambiente. En el primer deploy, antes de instalar backup-sys, mantiene el lock local que declara su propia configuración.
+
 ```sh
 sudo install -o root -g root -m 0644 ops/backup/iam-backup@.service /etc/systemd/system/iam-backup@.service
 sudo install -o root -g root -m 0644 ops/backup/iam-backup@.timer /etc/systemd/system/iam-backup@.timer

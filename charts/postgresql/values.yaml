@@ -1,0 +1,24 @@
+image:
+  repository: postgres
+  tag: 17.12-alpine3.24
+  pullPolicy: IfNotPresent
+database:
+  name: iam_service
+  user: iam_service
+  existingSecret: iam-postgresql
+  passwordKey: postgres_password
+service:
+  port: 5432
+persistence:
+  size: 20Gi
+  storageClassName: ""
+placement:
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi

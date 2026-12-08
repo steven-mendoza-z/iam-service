@@ -1,0 +1,104 @@
+{{- if .Values.migrations.enabled }}
+{{- if not .Values.image.tag }}{{ fail "image.tag must be set to a pinned commit or release tag" }}{{ end -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "iam-service.fullname" . }}-migrate-{{ .Values.image.tag | trunc 12 | trimSuffix "-" }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: iam-service-migration
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- with .Values.placement.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.placement.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          command: [python, -c]
+          args:
+            - "import fcntl, subprocess, sys; lock = open(sys.argv[1], 'a+'); fcntl.flock(lock, fcntl.LOCK_EX); raise SystemExit(subprocess.call(sys.argv[2:]))"
+            - {{ .Values.migrations.lockFile | quote }}
+            - python
+            - manage.py
+            - migrate
+            - --noinput
+          env:
+            {{- range $name, $value := .Values.runtime }}
+            - name: {{ $name }}
+              value: {{ $value | quote }}
+            {{- end }}
+            - name: POSTGRES_HOST
+              value: {{ .Values.postgresql.host | quote }}
+            - name: POSTGRES_PORT
+              value: {{ .Values.postgresql.port | quote }}
+            - name: POSTGRES_PASSWORD_FILE
+              value: /run/secrets/postgres_password
+            - name: DJANGO_SECRET_KEY_FILE
+              value: /run/secrets/django_secret_key
+            - name: IAM_JWT_PRIVATE_KEY_FILE
+              value: /run/secrets/iam_jwt_private_key
+            - name: IAM_OAUTH_ENCRYPTION_KEY_FILE
+              value: /run/secrets/iam_oauth_encryption_key
+            - name: EMAIL_HOST_PASSWORD_FILE
+              value: /run/secrets/iam_smtp_password
+            - name: IAM_GOOGLE_CLIENT_SECRET_FILE
+              value: /run/secrets/iam_google_client_secret
+            - name: IAM_GATEWAY_EVENT_SECRET_FILE
+              value: /run/secrets/iam_gateway_event_secret
+            - name: IAM_JWT_PUBLIC_KEYS_DIR
+              value: /run/iam-jwt-public
+          volumeMounts:
+            - name: runtime-secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: jwt-public-keys
+              mountPath: /run/iam-jwt-public
+              readOnly: true
+            - name: temporary
+              mountPath: /tmp
+            - name: backup-lock
+              mountPath: /locks
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+      volumes:
+        - name: runtime-secrets
+          secret:
+            secretName: {{ .Values.secrets.existingSecret | quote }}
+            defaultMode: 0440
+        - name: jwt-public-keys
+          configMap:
+            name: {{ include "iam-service.fullname" . }}-jwt-public
+        - name: temporary
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: backup-lock
+          persistentVolumeClaim:
+            claimName: {{ .Values.migrations.lockClaim | quote }}
+{{- end }}
