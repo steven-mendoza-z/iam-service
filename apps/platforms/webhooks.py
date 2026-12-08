@@ -21,9 +21,7 @@ def resolve_webhook_destination(url: str):
     try:
         addresses = {
             entry[4][0]
-            for entry in socket.getaddrinfo(
-                parts.hostname, port, type=socket.SOCK_STREAM
-            )
+            for entry in socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
         }
     except socket.gaierror as exc:
         raise ValueError("The webhook hostname must resolve to a public address.") from exc

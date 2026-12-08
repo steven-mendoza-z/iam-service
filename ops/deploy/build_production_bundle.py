@@ -73,23 +73,17 @@ def main() -> int:
     public_dir.mkdir(parents=True)
 
     config_dir = (
-        scalar("IAM_CONFIG_DIR")
-        if os.environ.get("IAM_CONFIG_DIR")
-        else "/etc/iam-service"
+        scalar("IAM_CONFIG_DIR") if os.environ.get("IAM_CONFIG_DIR") else "/etc/iam-service"
     )
     if not re.fullmatch(r"/etc/[A-Za-z0-9_./-]+", config_dir) or ".." in config_dir.split("/"):
         raise ValueError("IAM_CONFIG_DIR must be a safe absolute path under /etc")
     deployment_id = (
-        scalar("IAM_DEPLOYMENT_ID")
-        if os.environ.get("IAM_DEPLOYMENT_ID")
-        else "iam-service"
+        scalar("IAM_DEPLOYMENT_ID") if os.environ.get("IAM_DEPLOYMENT_ID") else "iam-service"
     )
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,48}", deployment_id):
         raise ValueError("IAM_DEPLOYMENT_ID must be a lowercase deployment identifier")
     compose_project = (
-        scalar("COMPOSE_PROJECT_NAME")
-        if os.environ.get("COMPOSE_PROJECT_NAME")
-        else deployment_id
+        scalar("COMPOSE_PROJECT_NAME") if os.environ.get("COMPOSE_PROJECT_NAME") else deployment_id
     )
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", compose_project):
         raise ValueError("COMPOSE_PROJECT_NAME must be a lowercase Compose project name")
@@ -259,9 +253,13 @@ def main() -> int:
     )
     alert_webhook = scalar("BACKUP_ALERT_WEBHOOK_URL")
     alert_url = urlparse(alert_webhook)
-    if (alert_url.scheme != "https" or not alert_url.netloc
-            or alert_url.username or alert_url.password
-            or not re.fullmatch(r"https://[A-Za-z0-9._:/?=%+-]+", alert_webhook)):
+    if (
+        alert_url.scheme != "https"
+        or not alert_url.netloc
+        or alert_url.username
+        or alert_url.password
+        or not re.fullmatch(r"https://[A-Za-z0-9._:/?=%+-]+", alert_webhook)
+    ):
         raise ValueError("BACKUP_ALERT_WEBHOOK_URL must be a safe HTTPS webhook URL")
     backup["BACKUP_ALERT_WEBHOOK_URL"] = alert_webhook
     for name, value in backup.items():
