@@ -47,6 +47,7 @@ Un tenant admin autentica con JWT y permiso `iam.memberships.roles.assign`. Pued
 | `POST /auth/email-verifications` | Pública + rate limit | `{platform_slug, token}`. Consume token de verificación de un uso. |
 | `POST /auth/password-reset-requests` | Pública + rate limit | `{platform_slug, email}`. Respuesta genérica `202`. |
 | `POST /auth/password-resets` | Pública + rate limit | `{platform_slug, token, new_password}`. Consume token, actualiza hash y revoca refresh sessions existentes. |
+| `POST /auth/invitations/accept` | JWT de usuario | `{token}`. Acepta una invitación de la plataforma del usuario con email coincidente, crea la membership si hace falta y agrega los roles invitados conservando los activos existentes. Devuelve `authz_invalidations` cuando cambia la autorización. |
 
 El handoff de Google usa un ticket opaco de un solo uso, TTL de 60 segundos, ligado a plataforma, callback y PKCE S256. La plataforma lo canjea en backend usando su service credential; el ticket nunca contiene claims y no se acepta como access token. El callback lleva el ticket solo en query sobre HTTPS; su TTL corto, single-use, PKCE y el requisito de service credential reducen exposición. No registrar callback URL/query ni enviar Referer a terceros. El MVP requiere backend/BFF de plataforma para completar canje; una SPA pura sin backend queda fuera. El BFF guarda la credencial de servicio y el refresh token y entrega al navegador una sesión propia protegida con cookie Secure/HttpOnly/SameSite y defensas CSRF.
 

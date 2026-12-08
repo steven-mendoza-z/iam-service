@@ -194,6 +194,38 @@ paths:
       responses:
         '204': { description: Sesión revocada }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/invitations/accept:
+    post:
+      tags: [Authentication]
+      operationId: acceptInvitation
+      security:
+        - iamAccessToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string, minLength: 32, maxLength: 128, writeOnly: true }
+      responses:
+        '200':
+          description: Invitación aceptada y membership activada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [already_member, membership_id, tenant_id, authz_invalidations]
+                properties:
+                  already_member: { type: boolean }
+                  membership_id: { type: string, format: uuid }
+                  tenant_id: { type: string, format: uuid }
+                  authz_invalidations:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuthzInvalidation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /auth/sessions/current/tenants:
     get:
       tags: [Session]
@@ -1136,6 +1168,22 @@ components:
       required: [message]
       properties:
         message: { type: string }
+    AuthzInvalidation:
+      type: object
+      required: [schema_version, operation_id, changes, signature]
+      properties:
+        schema_version: { type: integer, const: 1 }
+        operation_id: { type: string, format: uuid }
+        changes:
+          type: array
+          items:
+            type: object
+            required: [platform_id, sub, new_version]
+            properties:
+              platform_id: { type: string, format: uuid }
+              sub: { type: string, format: uuid }
+              new_version: { type: integer, minimum: 0 }
+        signature: { type: string, pattern: '^[a-f0-9]{64}$' }
     Session:
       type: object
       required: [access_token, token_type, expires_in, session_id, refresh_token, context]

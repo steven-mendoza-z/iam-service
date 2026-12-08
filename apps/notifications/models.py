@@ -82,7 +82,7 @@ class Invitation(models.Model):
     token_hash = models.CharField(max_length=64, unique=True)
     return_url = models.URLField(max_length=2048)
     expires_at = models.DateTimeField()
-    status = models.CharField(max_length=16, default="pending")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
     invited_by = models.CharField(max_length=64, blank=True)
     accepted_by = models.ForeignKey(
         "accounts.PlatformUser", null=True, blank=True, on_delete=models.PROTECT
@@ -96,6 +96,12 @@ class Invitation(models.Model):
             models.Index(
                 fields=["tenant", "normalized_email", "status"], name="ix_iam_invite_scope"
             )
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(status__in=["pending", "accepted", "revoked"]),
+                name="ck_iam_invitation_status",
+            ),
         ]
 
 

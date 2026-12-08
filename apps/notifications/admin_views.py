@@ -26,7 +26,8 @@ from apps.notifications.services import (
     send_templated_email,
 )
 from apps.platforms.authentication import PlatformScopePermission
-from apps.roles.models import Role
+from apps.roles.authz import record_authorization_change
+from apps.roles.models import Role, TenantRoleAssignment
 from apps.roles.services import replace_tenant_roles
 from apps.tenants.models import Membership, Tenant
 from apps.tokens.authentication import IAMAccessTokenAuthentication
@@ -282,29 +283,49 @@ class InvitationAcceptView(APIView):
                 already_member = (
                     membership is not None and membership.status == Membership.Status.ACTIVE
                 )
+                membership_created = False
                 if membership is None:
                     membership = Membership.objects.create(
                         platform=invitation.platform, tenant=invitation.tenant, user=request.user
                     )
-                    role_ids = invitation.role_ids
-                    roles = list(
-                        Role.objects.filter(
-                            pk__in=role_ids,
-                            platform=invitation.platform,
-                            tenant=invitation.tenant,
-                            status="active",
-                        )
+                    membership_created = True
+                elif membership.status != Membership.Status.ACTIVE:
+                    raise AuthenticationFailed("Invitation is invalid or expired.")
+
+                role_ids = invitation.role_ids
+                roles = list(
+                    Role.objects.filter(
+                        pk__in=role_ids,
+                        platform=invitation.platform,
+                        tenant=invitation.tenant,
+                        status="active",
                     )
-                    if len(roles) != len(role_ids):
-                        raise AuthenticationFailed("Invitation is invalid or expired.")
+                )
+                if len(roles) != len(role_ids):
+                    raise AuthenticationFailed("Invitation is invalid or expired.")
+
+                existing_role_ids = [
+                    str(role_id)
+                    for role_id in TenantRoleAssignment.objects.filter(
+                        membership=membership, role__status="active"
+                    ).values_list("role_id", flat=True)
+                ]
+                combined_role_ids = list(dict.fromkeys([*existing_role_ids, *role_ids]))
+                roles_changed = set(combined_role_ids) != set(existing_role_ids)
+                if roles_changed:
                     replace_tenant_roles(
                         platform=invitation.platform,
                         tenant_id=invitation.tenant_id,
                         membership_id=membership.pk,
-                        role_ids=role_ids,
+                        role_ids=combined_role_ids,
                     )
-                elif membership.status != Membership.Status.ACTIVE:
-                    raise AuthenticationFailed("Invitation is invalid or expired.")
+
+                invalidations = []
+                if membership_created or roles_changed:
+                    invalidations = record_authorization_change(
+                        platform_id=invitation.platform_id,
+                        user_ids=[request.user.pk],
+                    )
                 invitation.status = Invitation.Status.ACCEPTED
                 invitation.accepted_by = request.user
                 invitation.accepted_at = timezone.now()
@@ -326,5 +347,6 @@ class InvitationAcceptView(APIView):
                 "already_member": already_member,
                 "membership_id": str(membership.pk),
                 "tenant_id": str(invitation.tenant_id),
+                "authz_invalidations": invalidations,
             }
         )

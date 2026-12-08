@@ -8,6 +8,10 @@ inputs:
   source_ref:
     description: Full 40-character IAM commit SHA
     required: true
+  image_tag:
+    description: Docker image tag; use 'source' to tag with source_ref
+    required: false
+    default: source
   deployment_id:
     description: Stable lower-case identity for the IAM instance
     required: true
@@ -123,7 +127,7 @@ runs:
         IAM_CONFIG_DIR: ${{ inputs.config_dir }}
         IAM_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
         COMPOSE_PROJECT_NAME: ${{ inputs.compose_project_name }}
-        IAM_IMAGE_TAG: ${{ inputs.source_ref }}
+        IAM_IMAGE_TAG: ${{ inputs.image_tag == 'source' && inputs.source_ref || inputs.image_tag }}
         IAM_RELEASE_LAYOUT: "true"
         DEPLOY_USER: ${{ inputs.deploy_user }}
         IAM_DEPLOYMENT_CONFIG_FILE: ${{ runner.temp }}/iam-deployment-config.json

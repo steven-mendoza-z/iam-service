@@ -80,9 +80,14 @@ spec:
               value: /run/secrets/iam_google_client_secret
             - name: IAM_GATEWAY_EVENT_SECRET_FILE
               value: /run/secrets/iam_gateway_event_secret
+            - name: IAM_JWT_PUBLIC_KEYS_DIR
+              value: /run/iam-jwt-public
           volumeMounts:
             - name: runtime-secrets
               mountPath: /run/secrets
+              readOnly: true
+            - name: jwt-public-keys
+              mountPath: /run/iam-jwt-public
               readOnly: true
             - name: temporary
               mountPath: /tmp
@@ -98,6 +103,9 @@ spec:
           secret:
             secretName: {{ .Values.secrets.existingSecret | quote }}
             defaultMode: 0440
+        - name: jwt-public-keys
+          configMap:
+            name: {{ include "iam-service.fullname" . }}-jwt-public
         - name: temporary
           emptyDir:
             sizeLimit: 64Mi

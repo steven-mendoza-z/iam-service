@@ -14,7 +14,7 @@ runtime:
   IAM_JWT_ISSUER: https://iam.example.invalid
   IAM_JWT_ACTIVE_KID: iam-current
   IAM_GOOGLE_CLIENT_ID: ""
-  IAM_GOOGLE_CALLBACK_URL: https://iam.example.invalid/api/v1/auth/google/callback
+  IAM_GOOGLE_CALLBACK_URL: https://iam.example.invalid/api/v1/auth/oauth/google/callback
   EMAIL_HOST: smtp.resend.com
   EMAIL_PORT: "587"
   EMAIL_HOST_USER: resend

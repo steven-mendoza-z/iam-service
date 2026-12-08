@@ -4,14 +4,15 @@ import time
 import uuid
 from contextvars import ContextVar
 
-from django.utils.deprecation import MiddlewareMixin
-
 request_id_context: ContextVar[str] = ContextVar("request_id", default="-")
 _UUID_PATTERN = re.compile(r"^[0-9a-fA-F-]{36}$")
 logger = logging.getLogger("iam.http")
 
 
-class RequestIdMiddleware(MiddlewareMixin):
+class RequestIdMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
     def __call__(self, request):
         supplied_id = request.headers.get("X-Request-ID", "")
         request_id = supplied_id if _UUID_PATTERN.fullmatch(supplied_id) else str(uuid.uuid4())

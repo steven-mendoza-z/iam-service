@@ -2,16 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import ipaddress
+import http.client
 import json
 import logging
 import socket
+import ssl
 import time
-import urllib.error
-import urllib.request
 import uuid
 from datetime import timedelta
-from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 from django.conf import settings
@@ -20,14 +18,22 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.platforms.webhooks import resolve_webhook_destination
 from apps.roles.models import AuthorizationInvalidationOutbox, WebhookDelivery
 
 logger = logging.getLogger(__name__)
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, response, code, message, headers, new_url):
-        return None
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, hostname: str, port: int, destination_ip: str, timeout: float):
+        super().__init__(hostname, port=port, timeout=timeout, context=ssl.create_default_context())
+        self.destination_ip = destination_ip
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self.destination_ip, self.port), self.timeout, self.source_address
+        )
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
 class Command(BaseCommand):
@@ -106,32 +112,6 @@ class Command(BaseCommand):
         ).exclude(deliveries__delivered_at__isnull=True).update(delivered_at=timezone.now())
         return delivered, failed
 
-    @staticmethod
-    def _validate_destination(url: str) -> None:
-        parts = urlsplit(url)
-        if (
-            parts.scheme != "https"
-            or not parts.hostname
-            or parts.username
-            or parts.password
-            or parts.query
-            or parts.fragment
-        ):
-            raise RuntimeError("invalid_webhook_url")
-        try:
-            addresses = {
-                item[4][0]
-                for item in socket.getaddrinfo(
-                    parts.hostname, parts.port or 443, type=socket.SOCK_STREAM
-                )
-            }
-            if not addresses or any(
-                not ipaddress.ip_address(address).is_global for address in addresses
-            ):
-                raise RuntimeError("webhook_destination_not_public")
-        except socket.gaierror as exc:
-            raise RuntimeError("webhook_dns_failed") from exc
-
     @classmethod
     def _post_event(
         cls,
@@ -140,7 +120,7 @@ class Command(BaseCommand):
         encrypted_secret: str,
         event_type: str = "authorization.invalidated",
     ) -> None:
-        cls._validate_destination(url)
+        parts, addresses = resolve_webhook_destination(url)
         secret = Fernet(settings.IAM_OAUTH_ENCRYPTION_KEY.encode("utf-8")).decrypt(
             encrypted_secret.encode("ascii")
         )
@@ -149,25 +129,30 @@ class Command(BaseCommand):
         signature = hmac.new(
             secret, timestamp.encode("ascii") + b"." + body, hashlib.sha256
         ).hexdigest()
-        request = urllib.request.Request(
-            url,
-            data=body,
-            method="POST",
-            headers={
-                "Content-Type": "application/json",
-                "X-IAM-Event": event_type,
-                "X-IAM-Event-Id": event["operation_id"],
-                "X-IAM-Timestamp": timestamp,
-                "X-IAM-Signature": f"sha256={signature}",
-            },
-        )
-        try:
-            with urllib.request.build_opener(_NoRedirect()).open(
-                request, timeout=settings.IAM_GATEWAY_EVENT_TIMEOUT_SECONDS
-            ) as response:
+        headers = {
+            "Content-Type": "application/json",
+            "X-IAM-Event": event_type,
+            "X-IAM-Event-Id": event["operation_id"],
+            "X-IAM-Timestamp": timestamp,
+            "X-IAM-Signature": f"sha256={signature}",
+        }
+        path = parts.path or "/"
+        last_error = None
+        for address in addresses:
+            connection = _PinnedHTTPSConnection(
+                parts.hostname,
+                parts.port or 443,
+                address,
+                settings.IAM_GATEWAY_EVENT_TIMEOUT_SECONDS,
+            )
+            try:
+                connection.request("POST", path, body=body, headers=headers)
+                response = connection.getresponse()
                 if not 200 <= response.status < 300:
                     raise RuntimeError(f"webhook_http_{response.status}")
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"webhook_http_{exc.code}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError("webhook_unreachable") from exc
+                return
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = exc
+            finally:
+                connection.close()
+        raise RuntimeError("webhook_unreachable") from last_error
