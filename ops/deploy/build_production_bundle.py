@@ -18,7 +18,11 @@ def required(name: str) -> str:
     value = os.environ.get(name)
     if value is None:
         config_file = os.environ.get("IAM_DEPLOYMENT_CONFIG_FILE")
-        raw_config = Path(config_file).read_text(encoding="utf-8") if config_file else os.environ.get("IAM_DEPLOYMENT_CONFIG_JSON", "{}")
+        raw_config = (
+            Path(config_file).read_text(encoding="utf-8")
+            if config_file
+            else os.environ.get("IAM_DEPLOYMENT_CONFIG_JSON", "{}")
+        )
         try:
             config = json.loads(raw_config)
         except json.JSONDecodeError as exc:
@@ -68,13 +72,25 @@ def main() -> int:
     secrets_dir.mkdir(parents=True)
     public_dir.mkdir(parents=True)
 
-    config_dir = scalar("IAM_CONFIG_DIR") if os.environ.get("IAM_CONFIG_DIR") else "/etc/iam-service"
+    config_dir = (
+        scalar("IAM_CONFIG_DIR")
+        if os.environ.get("IAM_CONFIG_DIR")
+        else "/etc/iam-service"
+    )
     if not re.fullmatch(r"/etc/[A-Za-z0-9_./-]+", config_dir) or ".." in config_dir.split("/"):
         raise ValueError("IAM_CONFIG_DIR must be a safe absolute path under /etc")
-    deployment_id = scalar("IAM_DEPLOYMENT_ID") if os.environ.get("IAM_DEPLOYMENT_ID") else "iam-service"
+    deployment_id = (
+        scalar("IAM_DEPLOYMENT_ID")
+        if os.environ.get("IAM_DEPLOYMENT_ID")
+        else "iam-service"
+    )
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,48}", deployment_id):
         raise ValueError("IAM_DEPLOYMENT_ID must be a lowercase deployment identifier")
-    compose_project = scalar("COMPOSE_PROJECT_NAME") if os.environ.get("COMPOSE_PROJECT_NAME") else deployment_id
+    compose_project = (
+        scalar("COMPOSE_PROJECT_NAME")
+        if os.environ.get("COMPOSE_PROJECT_NAME")
+        else deployment_id
+    )
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", compose_project):
         raise ValueError("COMPOSE_PROJECT_NAME must be a lowercase Compose project name")
     image_tag = scalar("IAM_IMAGE_TAG") if os.environ.get("IAM_IMAGE_TAG") else "latest"
