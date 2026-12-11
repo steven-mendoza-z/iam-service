@@ -1,4 +1,4 @@
-name: Publish Kubernetes IAM image
+name: Publish IAM image to GHCR
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: iam-ghcr-${{ github.sha }}
+  group: iam-ghcr-publish
   cancel-in-progress: false
 
 jobs:
@@ -18,16 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build and publish an image tagged with the source commit SHA
+      - name: Build and publish the commit and moving release tags
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GHCR_USER: ${{ github.actor }}
           IMAGE: ghcr.io/${{ github.repository }}
           IMAGE_TAG: ${{ github.sha }}
+          PUBLISH_LATEST: ${{ github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
-          docker build --pull --tag "$IMAGE:$IMAGE_TAG" .
+          docker build --pull --tag "$IMAGE:$IMAGE_TAG" --tag "$IMAGE:latest" .
           docker push "$IMAGE:$IMAGE_TAG"
+          if [[ "$PUBLISH_LATEST" == true ]]; then docker push "$IMAGE:latest"; fi
           docker logout ghcr.io
