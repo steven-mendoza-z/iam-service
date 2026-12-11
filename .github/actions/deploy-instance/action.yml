@@ -34,7 +34,7 @@ inputs:
     required: true
   deploy_user:
     required: false
-    default: iam-deploy
+    default: work_steven_mendoza
   deploy_ssh_port:
     required: false
     default: "22"
@@ -129,7 +129,7 @@ runs:
         COMPOSE_PROJECT_NAME: ${{ inputs.compose_project_name }}
         IAM_IMAGE_TAG: ${{ inputs.image_tag == 'source' && inputs.source_ref || inputs.image_tag }}
         IAM_RELEASE_LAYOUT: "true"
-        DEPLOY_USER: ${{ inputs.deploy_user }}
+        DEPLOY_USER: iam-deploy
         IAM_DEPLOYMENT_CONFIG_FILE: ${{ runner.temp }}/iam-deployment-config.json
         EXPECTED_BACKEND_NETWORK: ${{ inputs.backend_network }}
         EXPECTED_CONFIG_DIR: ${{ inputs.config_dir }}
@@ -182,7 +182,7 @@ runs:
       run: |
         set -euo pipefail
         [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ ]]
-        [[ "$DEPLOY_USER" == iam-deploy ]]
+        [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
         [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]]
         [[ "$EXPECTED_FINGERPRINT" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]]
         install -m 700 -d "$HOME/.ssh"

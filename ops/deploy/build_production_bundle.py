@@ -168,7 +168,7 @@ def main() -> int:
         (public_dir / f"{kid}.pem").write_text(pem.rstrip() + "\n", encoding="utf-8")
 
     if scalar("DEPLOY_USER") != "iam-deploy":
-        raise ValueError("DEPLOY_USER must be iam-deploy to run the configured backup service")
+        raise ValueError("The runtime bundle must use the iam-deploy backup service account")
 
     secret_inputs = {
         "postgres_password": "POSTGRES_PASSWORD",

@@ -4,7 +4,7 @@ Servicio IAM multi-tenant independiente para Agronet y proyectos futuros. Centra
 
 ## Estado
 
-El servicio implementa administración multi-plataforma, JWT, roles scoped, login con Google, verificación/reset/invitaciones por email y configuración inicial de producción. El desarrollo local usa SQLite sin Docker; producción usa PostgreSQL y Docker Compose. También incluye el contrato de `authz_version`, invalidación durable por outbox y mutaciones firmadas e idempotentes detrás del API Gateway. Cada entorno todavía debe configurar URLs/secretos y desplegar el workflow de producción.
+El servicio implementa administración multi-plataforma, JWT, roles scoped, login con Google, verificación/reset/invitaciones por email y configuración inicial de producción. El desarrollo local usa SQLite sin Docker; producción usa PostgreSQL y Docker Compose. También incluye el contrato de `authz_version`, invalidación durable por outbox y mutaciones firmadas e idempotentes detrás del API Gateway. El despliegue de producción se expone como workflow reutilizable y lo inicia un orquestador externo.
 
 - [Requisitos](docs/requirements.md)
 - [Fases y tareas de implementación](docs/implementation-plan.md)

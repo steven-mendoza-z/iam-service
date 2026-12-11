@@ -35,18 +35,9 @@ El script de respaldo devuelve error y, por `set -e`, detiene el paso siguiente 
 
 ## Despliegue desde GitHub Actions
 
-`.github/workflows/deploy-production.yml` ejecuta los mismos chequeos estáticos que CI y despliega desde `main`. Configura el environment `Production` en GitHub y, si aplica, exige revisión antes de permitir el job. Antes del primer despliegue, crea las variables y secretos que se enumeran abajo. El job valida los valores, prepara un paquete temporal, lo envía por SSH y actualiza automáticamente los archivos de runtime en la VM. Los secretos necesariamente quedan disponibles en el host para Docker y backup-sys; no se registran en los logs del workflow.
+IAM no contiene un workflow de despliegue manual. `.github/workflows/deploy.yml` solo acepta `workflow_call`: un orquestador externo selecciona el SHA de código, espera el backup previo y llama a IAM para desplegar. El workflow reutilizable recibe el Environment del caller y usa allí las variables y secretos de producción. Para la topología central, la configuración requerida está documentada en `purpleblue-infra/docs/deployment.md`.
 
-En **Settings → Environments → Production** configura estas **Variables**:
-
-- Despliegue y SSH: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_PORT`, `DEPLOY_PATH`, `DEPLOY_SSH_KNOWN_HOSTS`.
-- PostgreSQL y Django: `POSTGRES_DB`, `POSTGRES_USER`, `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`.
-- Dominio y red privada: `APP_BACKEND_NETWORK`, `IAM_JWT_ISSUER`, `IAM_JWT_ACTIVE_KID`, `IAM_JWT_PUBLIC_KEYS_JSON`.
-- Gateway y Google: `IAM_GATEWAY_EVENT_TIMEOUT_SECONDS`, `IAM_GOOGLE_CLIENT_ID`, `IAM_GOOGLE_CALLBACK_URL`.
-- Correo y HTTPS: `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_USE_TLS`, `EMAIL_USE_SSL`, `EMAIL_TIMEOUT`, `DEFAULT_FROM_EMAIL`, `SECURE_HSTS_SECONDS`.
-- Backup-sys: `BACKUP_EXECUTION_MODE`, `BACKUP_PROJECT`, `BACKUP_DATABASES`, `BACKUP_DB_IAM_SERVICE`, `BACKUP_DB_IAM_NAME`, `BACKUP_DB_IAM_USER`, `BACKUP_DB_IAM_PASSWORD_ENV`, `BACKUP_DIR`, `BACKUP_STORAGE_PROVIDER`, `BACKUP_STORAGE_BUCKET`, `BACKUP_STORAGE_PREFIX`, `R2_ENDPOINT_URL`, `BACKUP_COMPOSE_DIRECTORY`, `BACKUP_COMPOSE_FILE`, `BACKUP_COMPOSE_ENV_FILE`.
-
-Para backup-sys conserva los valores compatibles con `ops/backup/backup-sys.env.example`: modo `docker-compose`, proyecto `iam-service`, base `iam` y servicio DB `db`. `BACKUP_DB_IAM_NAME` y `BACKUP_DB_IAM_USER` deben coincidir con `POSTGRES_DB` y `POSTGRES_USER`; `BACKUP_COMPOSE_DIRECTORY` debe coincidir con `DEPLOY_PATH`. El Compose usado es `docker-compose.production.yml`, el archivo env `/etc/iam-service/compose.env` y el proveedor `r2`. Sustituye el bucket, endpoint, prefijo y directorio de backup por los de tu instalación.
+El workflow instala la action `deploy-instance` desde el SHA de IAM indicado por el caller. Mantén separado ese `action_ref` del `source_ref` que identifica el código de servicio que se despliega. La action ejecuta los chequeos de calidad antes de preparar y transferir la release.
 
 ### Timer, alertas y backup manual
 
@@ -147,8 +138,8 @@ El repositorio contiene configuración base y runbooks. No se han desplegado rec
 
 Los repos consumidores pueden usar la composite action `.github/actions/deploy-instance` desde un job con su propio GitHub Environment. La action acepta un `source_ref` IAM de 40 caracteres, un `deployment_id`, una ruta de instalación y una ruta de configuración por instancia. Cada llamada usa un `compose_project_name` y una red backend Docker `internal` propios. PostgreSQL conserva su volumen aislado por el proyecto Compose. Cada SHA queda en un directorio versionado y `current` apunta a la release activa; las releases anteriores se conservan para recuperación manual.
 
-La action espera configuración no secreta en `deployment_config_json`; sus claves corresponden a las variables listadas arriba. `APP_BACKEND_NETWORK`, `DEPLOY_PATH`, `BACKUP_PROJECT`, `BACKUP_DIR`, `BACKUP_STORAGE_PREFIX`, `BACKUP_COMPOSE_DIRECTORY` y `BACKUP_COMPOSE_ENV_FILE` deben describir la instancia concreta. Las credenciales y claves privadas se pasan como inputs desde los secretos del Environment caller. La cuenta remota sigue siendo `iam-deploy`, porque es la identidad que usa backup-sys.
+La action espera configuración no secreta en `deployment_config_json`; sus claves corresponden a las variables listadas arriba. `APP_BACKEND_NETWORK`, `DEPLOY_PATH`, `BACKUP_PROJECT`, `BACKUP_DIR`, `BACKUP_STORAGE_PREFIX`, `BACKUP_COMPOSE_DIRECTORY` y `BACKUP_COMPOSE_ENV_FILE` deben describir la instancia concreta. Las credenciales y claves privadas se pasan como inputs desde los secretos del Environment caller. La cuenta SSH se configura mediante `deploy_user`; la cuenta de servicio `iam-deploy` permanece en el host para que systemd y backup-sys lean `backup-sys.env`.
 
 Para habilitar backup periódico de una instancia de plataforma, instala `ops/backup/iam-backup@.service` y `ops/backup/iam-backup@.timer` en `/etc/systemd/system/`, crea `/var/backups/purpleblue-iam/<deployment_id>` con propietario `iam-deploy:docker`, ejecuta `systemctl daemon-reload` y habilita `iam-backup@<deployment_id>.timer`. Configura ese mismo path como `BACKUP_DIR`. La action ejecuta el backup `pre-deploy` antes de cambiar `current` y migrar. Si una migración o readiness falla, puede dejar la app detenida; la recuperación de datos es manual para evitar asumir compatibilidad retroactiva de migraciones.
 
-El workflow local `deploy-production.yml` queda como despacho manual de emergencia. Los cambios integrados en IAM ya no despliegan automáticamente el IAM central; Purpleblue Services elige el SHA mediante `IAM_SOURCE_SHA` y coordina IAM y Gateway. Ambos caminos comparten un lock por instalación para evitar migraciones concurrentes.
+El despliegue siempre lo inicia un workflow externo; IAM no tiene despacho propio de producción. El caller elige el SHA y debe hacer que el job de despliegue dependa del backup `pre-deploy`. Los cambios integrados en IAM no despliegan automáticamente el servicio. Los despliegues y backups comparten un lock por instalación para evitar migraciones concurrentes.
